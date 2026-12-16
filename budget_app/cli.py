@@ -8,10 +8,14 @@ import argparse
 import logging
 import sys
 from pathlib import Path
-from typing import Callable, NoReturn, Sequence
+from typing import Callable, NoReturn, Sequence, TypeVar
 
 from budget_app.decorators import handle_errors, log_command, timed
+from budget_app.errors import ValidationError
+from budget_app.services import CategoryService
 from budget_app.storage import prepare_data_dir
+
+T = TypeVar("T")
 
 DEFAULT_DATA_DIR = "./data"
 DEFAULT_LIMIT = 10
@@ -144,6 +148,54 @@ def cmd_not_ready(args: argparse.Namespace) -> int:
     print(f"[준비 중] '{args.command}' 기능은 다음 단계에서 만들어요.")
     return 0
 
+# ==================================================
+# 대화형 입력 도우미
+# ==================================================
+
+def ask_until_valid(prompt: str, convert: Callable[[str], T]) -> T:
+    """입력을 받아 검사한다. 틀리면 [오류]/[힌트]를 보여주고 다시 묻는다 (재입력 요구)."""
+    while True:
+        raw = input(prompt)
+        try:
+            return convert(raw)
+        except ValidationError as error:
+            print(f"[오류] {error.message}")
+            if error.hint:
+                print(f"[힌트] {error.hint}")
+
+
+# ==================================================
+# category
+# ==================================================
+
+@log_command
+@timed
+def cmd_category(args: argparse.Namespace) -> int:
+    service = CategoryService.from_data_dir(Path(args.data_dir))
+
+    if args.action == "list":
+        for name, used in service.list_with_usage():
+            print(f"- {name} (사용 {used}건)")
+
+    elif args.action == "add":
+        if args.name is not None:                       # 옵션으로 받은 경우: 틀리면 바로 오류
+            name = service.add(args.name)
+        else:                                            # 대화형: 틀리면 다시 묻기
+            raw = ask_until_valid("카테고리명: ", service.validate_new_name)
+            name = service.add(raw)
+        print(f"[저장 완료] category={name}")
+
+    elif args.action == "remove":
+        raw = args.name if args.name is not None else input("삭제할 카테고리명: ")
+        name = service.remove(raw)
+        print(f"[삭제 완료] category={name}")
+
+    else:
+        raise ValidationError(
+            "category 다음에 add / list / remove 중 하나를 입력하세요.",
+            hint="python -m budget_app category -help",
+        )
+    return 0
 
 # 명령 이름 → 처리 함수 연결표
 COMMANDS: dict[str, Callable[[argparse.Namespace], int]] = {
@@ -152,7 +204,7 @@ COMMANDS: dict[str, Callable[[argparse.Namespace], int]] = {
     "search": cmd_not_ready,
     "summary": cmd_not_ready,
     "budget": cmd_not_ready,
-    "category": cmd_not_ready,
+    "category": cmd_category,
     "update": cmd_not_ready,
     "delete": cmd_not_ready,
     "import": cmd_not_ready,
