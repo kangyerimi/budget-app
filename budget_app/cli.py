@@ -5,11 +5,27 @@
 """
 
 import argparse
-from typing import Sequence
+import logging
+import sys
+from pathlib import Path
+from typing import Callable, NoReturn, Sequence
+
+from budget_app.decorators import handle_errors, log_command, timed
+from budget_app.storage import prepare_data_dir
 
 DEFAULT_DATA_DIR = "./data"
 DEFAULT_LIMIT = 10
 DEFAULT_TOP = 3
+LOG_FILE = "app.log"
+
+
+class KoreanArgumentParser(argparse.ArgumentParser):
+    """명령어 입력 오류를 '[오류] / [힌트]' 형식으로 보여주는 메뉴판."""
+
+    def error(self, message: str) -> NoReturn:
+        print(f"[오류] 명령어 입력이 올바르지 않습니다: {message}", file=sys.stderr)
+        print(f"[힌트] '{self.prog} -help' 로 사용 방법을 확인하세요.", file=sys.stderr)
+        sys.exit(2)
 
 
 def _new_parser(parent, name: str, help_text: str) -> argparse.ArgumentParser:
@@ -21,7 +37,7 @@ def _new_parser(parent, name: str, help_text: str) -> argparse.ArgumentParser:
 
 def build_parser() -> argparse.ArgumentParser:
     """모든 명령어와 옵션을 등록한 '메뉴판'을 만든다."""
-    parser = argparse.ArgumentParser(
+    parser = KoreanArgumentParser(
         prog="python -m budget_app",
         description="콘솔 용돈 기입장: 수입과 지출을 기록하고 월별로 정리합니다.",
         add_help=False,
@@ -31,6 +47,7 @@ def build_parser() -> argparse.ArgumentParser:
         "-data-dir", dest="data_dir", default=DEFAULT_DATA_DIR,
         help=f"데이터 저장 폴더 (기본: {DEFAULT_DATA_DIR})",
     )
+    parser.add_argument("-verbose", action="store_true", help="실행 로그와 실행 시간을 화면에도 보여줍니다.")
 
     commands = parser.add_subparsers(dest="command", metavar="<command>", title="명령어")
 
@@ -101,6 +118,49 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def setup_logging(data_dir: Path, verbose: bool) -> None:
+    """로그를 data/app.log 에 남기고, -verbose 면 화면에도 보여준다."""
+    logger = logging.getLogger("budget_app")
+    logger.setLevel(logging.INFO)
+    logger.handlers.clear()
+
+    file_handler = logging.FileHandler(data_dir / LOG_FILE, encoding="utf-8")
+    file_handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s"))
+    logger.addHandler(file_handler)
+
+    if verbose:
+        screen_handler = logging.StreamHandler(sys.stderr)
+        screen_handler.setFormatter(logging.Formatter("[로그] %(message)s"))
+        logger.addHandler(screen_handler)
+
+
+# ==================================================
+# 명령 처리 함수 (5단계부터 하나씩 진짜 기능으로 바꾼다)
+# ==================================================
+
+@log_command
+@timed
+def cmd_not_ready(args: argparse.Namespace) -> int:
+    print(f"[준비 중] '{args.command}' 기능은 다음 단계에서 만들어요.")
+    return 0
+
+
+# 명령 이름 → 처리 함수 연결표
+COMMANDS: dict[str, Callable[[argparse.Namespace], int]] = {
+    "add": cmd_not_ready,
+    "list": cmd_not_ready,
+    "search": cmd_not_ready,
+    "summary": cmd_not_ready,
+    "budget": cmd_not_ready,
+    "category": cmd_not_ready,
+    "update": cmd_not_ready,
+    "delete": cmd_not_ready,
+    "import": cmd_not_ready,
+    "export": cmd_not_ready,
+}
+
+
+@handle_errors
 def main(argv: Sequence[str] | None = None) -> int:
     """프로그램의 시작점. 종료 코드(0 = 정상)를 돌려준다."""
     parser = build_parser()
@@ -110,7 +170,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.print_help()
         return 0
 
-    # 1단계에서는 메뉴판이 주문을 잘 알아듣는지만 확인한다.
-    print(f"[준비 중] '{args.command}' 기능은 다음 단계에서 만들어요.")
-    print(f"  받은 옵션: {vars(args)}")
-    return 0
+    # 1) 창고 준비: 처음 실행이면 폴더/파일/기본 카테고리를 만들고 안내한다.
+    data_dir = Path(args.data_dir)
+    for message in prepare_data_dir(data_dir):
+        print(f"[안내] {message}")
+
+    # 2) 로그 준비
+    setup_logging(data_dir, verbose=args.verbose)
+
+    # 3) 명령에 맞는 처리 함수를 찾아 실행한다.
+    command = COMMANDS[args.command]
+    return command(args)
