@@ -13,8 +13,8 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from budget_app.errors import NotFoundError, ValidationError
-from budget_app.models import TX_TYPES, Transaction
-from budget_app.storage import CategoryStore, TransactionRepository
+from budget_app.models import TX_TYPES, Budget, MonthlySummary, Transaction
+from budget_app.storage import BudgetStore, CategoryStore, TransactionRepository
 
 CATEGORY_NAME_PATTERN = r"[\w-]{1,20}"   # 글자/숫자/_/- 로 1~20자 (한글 가능, 띄어쓰기·쉼표 불가)
 
@@ -32,6 +32,18 @@ def parse_date(raw: str) -> str:
         raise ValidationError(
             f"'{text}'은(는) 올바른 날짜가 아닙니다.",
             hint="YYYY-MM-DD 형식으로, 실제로 있는 날짜를 입력하세요. 예: 2024-01-25",
+        ) from None
+
+
+def parse_month(raw: str) -> str:
+    """달을 검사하고 'YYYY-MM' 모양으로 돌려준다."""
+    text = raw.strip()
+    try:
+        return datetime.strptime(text, "%Y-%m").strftime("%Y-%m")
+    except ValueError:
+        raise ValidationError(
+            f"'{text}'은(는) 올바른 달이 아닙니다.",
+            hint="YYYY-MM 형식으로 입력하세요. 예: 2024-01",
         ) from None
 
 
@@ -269,3 +281,58 @@ class TransactionService:
         tx = self.find(raw_id)
         self.transactions.delete(tx.id)
         return tx
+
+
+class BudgetService:
+    """월 예산 저장/조회와 월별 요약 규칙."""
+
+    def __init__(self, budgets: BudgetStore, transactions: TransactionRepository) -> None:
+        self.budgets = budgets
+        self.transactions = transactions
+
+    @classmethod
+    def from_data_dir(cls, data_dir: Path) -> "BudgetService":
+        """데이터 폴더 경로만 주면 필요한 저장소를 연결해서 만들어 준다."""
+        return cls(BudgetStore(data_dir), TransactionRepository(data_dir))
+
+    def set(self, month: str, amount: int) -> Budget:
+        """한 달 예산을 저장한다. 이미 있으면 새 금액으로 바꾼다."""
+        budget = Budget(month=month, amount=amount)
+        self.budgets.set(budget)
+        return budget
+
+    def get(self, month: str) -> Budget:
+        """한 달 예산을 찾는다. 없으면 오류를 낸다."""
+        budget = self.budgets.get(month)
+        if budget is None:
+            raise NotFoundError(
+                f"{month} 예산이 없습니다.",
+                hint=f"예: budget set -month {month} -amount 500000",
+            )
+        return budget
+
+    def summarize(self, month: str, top: int) -> MonthlySummary:
+        """거래를 한 건씩 읽으며 한 달의 수입, 지출, 지출 TOP N을 계산한다."""
+        if top <= 0:
+            raise ValidationError("TOP 개수는 1 이상이어야 합니다.", hint="예: summary -month 2024-01 -top 3")
+
+        total_income = 0
+        total_expense = 0
+        by_category: Counter[str] = Counter()
+        for tx in self.transactions.iter_all():
+            if tx.month != month:
+                continue
+            if tx.type == "income":
+                total_income += tx.amount
+            else:
+                total_expense += tx.amount
+                by_category[tx.category] += tx.amount
+
+        budget = self.budgets.get(month)
+        return MonthlySummary(
+            month=month,
+            total_income=total_income,
+            total_expense=total_expense,
+            top_categories=by_category.most_common(top),
+            budget=budget.amount if budget else None,
+        )

@@ -13,14 +13,16 @@ from typing import Callable, NoReturn, Sequence, TypeVar
 
 from budget_app.decorators import handle_errors, log_command, timed
 from budget_app.errors import ValidationError
-from budget_app.models import Transaction
+from budget_app.models import MonthlySummary, Transaction
 from budget_app.services import (
+    BudgetService,
     CategoryService,
     SearchFilter,
     TransactionService,
     parse_amount,
     parse_date,
     parse_memo,
+    parse_month,
     parse_tags,
     parse_type,
 )
@@ -92,7 +94,7 @@ def build_parser() -> argparse.ArgumentParser:
     budget_cmds = p.add_subparsers(dest="action", metavar="<action>", title="동작")
     b = _new_parser(budget_cmds, "set", "월 예산을 저장합니다.")
     b.add_argument("-month", required=True, metavar="YYYY-MM", help="예산을 정할 달")
-    b.add_argument("-amount", required=True, type=int, help="예산 금액 (양수)")
+    b.add_argument("-amount", required=True, help="예산 금액 (양수)")
     b = _new_parser(budget_cmds, "show", "월 예산을 확인합니다.")
     b.add_argument("-month", required=True, metavar="YYYY-MM", help="확인할 달")
 
@@ -291,6 +293,64 @@ def cmd_delete(args: argparse.Namespace) -> int:
 
 
 # ==================================================
+# budget / summary
+# ==================================================
+
+@log_command
+@timed
+def cmd_budget(args: argparse.Namespace) -> int:
+    service = BudgetService.from_data_dir(Path(args.data_dir))
+
+    if args.action == "set":
+        budget = service.set(parse_month(args.month), parse_amount(args.amount))
+        print(f"[저장 완료] {budget.month} 예산 {budget.amount:,}원")
+
+    elif args.action == "show":
+        budget = service.get(parse_month(args.month))
+        print(f"{budget.month} 예산: {budget.amount:,}원")
+
+    else:
+        raise ValidationError(
+            "budget 다음에 set / show 중 하나를 입력하세요.",
+            hint="python -m budget_app budget -help",
+        )
+    return 0
+
+
+def print_budget_usage(summary: MonthlySummary) -> None:
+    """예산이 있으면 사용률을 보여주고, 예산을 넘었으면 경고한다."""
+    if summary.budget is None:
+        return
+    print(f"예산: {summary.budget:,}원 (사용률 {summary.budget_usage:.1f}%)")
+    if summary.is_over_budget:
+        print(f"[경고] 예산을 {summary.total_expense - summary.budget:,}원 넘었습니다.")
+
+
+@log_command
+@timed
+def cmd_summary(args: argparse.Namespace) -> int:
+    service = BudgetService.from_data_dir(Path(args.data_dir))
+    summary = service.summarize(parse_month(args.month), args.top)
+
+    if summary.total_income == 0 and summary.total_expense == 0:
+        print(f"[안내] {summary.month} 데이터 없음")
+        print_budget_usage(summary)
+        return 0
+
+    print(f"[{summary.month} 요약]")
+    print(f"총 수입: {summary.total_income:,}원")
+    print(f"총 지출: {summary.total_expense:,}원")
+    print(f"잔액: {summary.balance:,}원")
+    print_budget_usage(summary)
+
+    if summary.top_categories:
+        print(f"\n지출 TOP {args.top}")
+        for rank, (name, amount) in enumerate(summary.top_categories, start=1):
+            print(f"{rank}) {name} {amount:,}원")
+    return 0
+
+
+# ==================================================
 # category
 # ==================================================
 
@@ -328,8 +388,8 @@ COMMANDS: dict[str, Callable[[argparse.Namespace], int]] = {
     "add": cmd_add,
     "list": cmd_list,
     "search": cmd_search,
-    "summary": cmd_not_ready,
-    "budget": cmd_not_ready,
+    "summary": cmd_summary,
+    "budget": cmd_budget,
     "category": cmd_category,
     "update": cmd_update,
     "delete": cmd_delete,
