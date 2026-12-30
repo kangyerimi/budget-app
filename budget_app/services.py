@@ -4,6 +4,7 @@
 화면 출력(print)은 하지 않는다. 결과를 돌려주거나, 규칙에 어긋나면 오류를 던진다.
 """
 
+import calendar
 import heapq
 import re
 from collections import Counter
@@ -13,11 +14,12 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from budget_app.errors import NotFoundError, ValidationError
-from budget_app.models import TX_TYPES, Budget, MonthlySummary, Transaction
+from budget_app.models import TX_TYPES, Budget, MonthlySummary, RecurringRule, Transaction
 from budget_app.storage import (
     ID_PREFIX,
     BudgetStore,
     CategoryStore,
+    RecurringStore,
     TransactionRepository,
     read_csv,
     write_csv,
@@ -78,6 +80,17 @@ def parse_amount(raw: str) -> int:
     if amount <= 0:
         raise ValidationError("금액은 1원 이상이어야 합니다.", hint="빼기 기호 없이 입력하세요. 예: 15000")
     return amount
+
+
+def parse_day(raw: str) -> int:
+    """매달 며칠인지 검사하고 숫자로 돌려준다. (1~31)"""
+    text = raw.strip()
+    if text.isascii() and text.isdigit() and 1 <= int(text) <= 31:
+        return int(text)
+    raise ValidationError(
+        f"'{text}'은(는) 날짜로 쓸 수 없습니다.",
+        hint="1부터 31 사이의 숫자만 입력하세요. 예: 25",
+    )
 
 
 def parse_memo(raw: str) -> str:
@@ -350,7 +363,7 @@ class BudgetService:
 
 @dataclass
 class ImportResult:
-    """가져오기 결과: 등록한 건수와, 건너뛴 줄의 이유 목록."""
+    """한꺼번에 등록한 결과: 등록한 건수와, 건너뛴 이유 목록. (import, recurring 에서 쓴다)"""
 
     imported: int = 0
     skipped: list[str] = field(default_factory=list)
@@ -407,3 +420,77 @@ class CsvService:
             yield tx
             next_number += 1
             result.imported += 1
+
+
+class RecurringService:
+    """반복 내역 등록/조회/삭제와, 한 달 거래 자동 생성 규칙."""
+
+    def __init__(self, rules: RecurringStore, transactions: TransactionService) -> None:
+        self.rules = rules
+        self.transactions = transactions
+
+    @classmethod
+    def from_data_dir(cls, data_dir: Path) -> "RecurringService":
+        """데이터 폴더 경로만 주면 필요한 저장소를 연결해서 만들어 준다."""
+        return cls(RecurringStore(data_dir), TransactionService.from_data_dir(data_dir))
+
+    def add(self, tx_type: str, day: int, category: str, amount: int, memo: str) -> RecurringRule:
+        """새 id를 붙여 반복 규칙을 저장한다."""
+        rule = RecurringRule(
+            id=self.rules.next_id(), type=tx_type, day=day, amount=amount, category=category, memo=memo,
+        )
+        self.rules.add(rule)
+        return rule
+
+    def list_all(self) -> list[RecurringRule]:
+        """등록된 반복 규칙 목록 (개수가 적어서 목록으로 돌려준다)."""
+        return list(self.rules.iter_all())
+
+    def remove(self, raw_id: str) -> str:
+        """반복 규칙을 삭제한다. 이미 만들어진 거래는 그대로 둔다."""
+        rule_id = raw_id.strip().upper()
+        if all(rule.id != rule_id for rule in self.rules.iter_all()):
+            raise NotFoundError(
+                f"'{rule_id}' 반복 내역은 없는 데이터입니다.",
+                hint="recurring list 로 id를 확인하세요. 예: RC-001",
+            )
+        self.rules.remove(rule_id)
+        return rule_id
+
+    def apply(self, month: str) -> ImportResult:
+        """반복 규칙으로 한 달 거래를 만든다. 이미 만든 달이면 건너뛴다."""
+        rules = self.list_all()
+        if not rules:
+            raise NotFoundError("등록된 반복 내역이 없습니다.", hint="recurring add 로 먼저 등록하세요.")
+
+        result = ImportResult()
+        new_transactions: list[Transaction] = []
+        next_number = int(self.transactions.transactions.next_id().removeprefix(ID_PREFIX))
+        year, month_number = map(int, month.split("-"))
+        last_day = calendar.monthrange(year, month_number)[1]      # 그 달의 마지막 날 (28~31)
+
+        for rule in rules:
+            if month in rule.applied:
+                result.skipped.append(f"{rule.id}: {month} 거래를 이미 만들었습니다.")
+                continue
+            try:
+                category = self.transactions.parse_category(rule.category)
+            except ValidationError as error:
+                result.skipped.append(f"{rule.id}: {error.message}")
+                continue
+            new_transactions.append(Transaction(
+                id=f"{ID_PREFIX}{next_number:06d}",
+                type=rule.type,
+                date=f"{month}-{min(rule.day, last_day):02d}",     # 31일이 없는 달은 마지막 날로
+                amount=rule.amount,
+                category=category,
+                memo=rule.memo,
+            ))
+            rule.applied.append(month)
+            next_number += 1
+
+        if new_transactions:
+            self.transactions.transactions.add_many(new_transactions)
+            self.rules.replace_all(rules)
+        result.imported = len(new_transactions)
+        return result

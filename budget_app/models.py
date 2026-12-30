@@ -102,3 +102,31 @@ class MonthlySummary:
     def is_over_budget(self) -> bool:
         """지출이 예산을 넘었는지"""
         return self.budget is not None and self.total_expense > self.budget
+
+
+@dataclass
+class RecurringRule:
+    """매달 반복되는 거래 규칙 (예: 매달 25일 월급)."""
+
+    id: str                 # 예: "RC-001"
+    type: TxType            # "income"(수입) 또는 "expense"(지출)
+    day: int                # 매달 며칠 (1~31)
+    amount: int             # 양수 정수 (원)
+    category: str           # 예: "salary"
+    memo: str = ""          # 선택
+    applied: list[str] = field(default_factory=list)   # 이미 거래를 만든 달, 예: ["2024-04"]
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "RecurringRule":
+        return cls(
+            id=str(data["id"]),
+            type=data["type"],
+            day=int(data["day"]),
+            amount=int(data["amount"]),
+            category=str(data["category"]),
+            memo=str(data.get("memo", "")),
+            applied=list(data.get("applied", [])),
+        )

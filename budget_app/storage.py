@@ -1,6 +1,6 @@
 """저장소 계층 (창고): JSONL 파일을 읽고 쓴다.
 
-- 파일은 3개로 나눠 저장한다: transactions.jsonl / categories.jsonl / budgets.jsonl
+- 파일은 4개로 나눠 저장한다: transactions / categories / budgets / recurring (.jsonl)
 - 읽을 때는 파일 전체를 한 번에 올리지 않고, 제너레이터로 한 줄씩 내어준다.
 - 고치거나 지울 때는 임시 파일에 다 쓴 뒤 한 번에 바꿔치기한다 (원자적 교체).
 """
@@ -16,20 +16,23 @@ from pathlib import Path
 from typing import Any, Iterable, Iterator
 
 from budget_app.errors import StorageError, ValidationError
-from budget_app.models import Budget, Category, Transaction
+from budget_app.models import Budget, Category, RecurringRule, Transaction
 
 TRANSACTIONS_FILE = "transactions.jsonl"
 CATEGORIES_FILE = "categories.jsonl"
 BUDGETS_FILE = "budgets.jsonl"
+RECURRING_FILE = "recurring.jsonl"
+DATA_FILES: tuple[str, ...] = (TRANSACTIONS_FILE, CATEGORIES_FILE, BUDGETS_FILE, RECURRING_FILE)
 BACKUP_DIR = "backups"
 DEFAULT_CATEGORIES: tuple[str, ...] = ("food", "transport", "rent", "salary", "etc")
 ID_PREFIX = "TX-"
+RULE_PREFIX = "RC-"
 CSV_COLUMNS: tuple[str, ...] = ("date", "type", "category", "amount", "memo", "tags")
 CSV_REQUIRED: tuple[str, ...] = ("date", "type", "category", "amount")
 
 
 # ==================================================
-# JSONL 공통 도구 (세 공책 모두 이 도구로 읽고 쓴다)
+# JSONL 공통 도구 (모든 공책이 이 도구로 읽고 쓴다)
 # ==================================================
 
 def read_jsonl(path: Path) -> Iterator[dict[str, Any]]:
@@ -234,17 +237,48 @@ class BudgetStore:
 
 
 # ==================================================
+# 반복 내역 파일
+# ==================================================
+
+class RecurringStore:
+    """반복 규칙 파일(recurring.jsonl)을 관리한다."""
+
+    def __init__(self, data_dir: Path) -> None:
+        self.path = data_dir / RECURRING_FILE
+
+    def iter_all(self) -> Iterator[RecurringRule]:
+        """저장된 순서대로 규칙을 하나씩 내어준다 (제너레이터)."""
+        for data in read_jsonl(self.path):
+            yield RecurringRule.from_dict(data)
+
+    def next_id(self) -> str:
+        """저장된 규칙 중 가장 큰 번호 + 1 로 새 id를 만든다."""
+        last = max((int(rule.id.removeprefix(RULE_PREFIX)) for rule in self.iter_all()), default=0)
+        return f"{RULE_PREFIX}{last + 1:03d}"
+
+    def add(self, rule: RecurringRule) -> None:
+        append_jsonl(self.path, rule.to_dict())
+
+    def remove(self, rule_id: str) -> None:
+        rewrite_jsonl(self.path, (rule.to_dict() for rule in self.iter_all() if rule.id != rule_id))
+
+    def replace_all(self, rules: Iterable[RecurringRule]) -> None:
+        """규칙 전체를 새 내용으로 바꾼다."""
+        rewrite_jsonl(self.path, (rule.to_dict() for rule in rules))
+
+
+# ==================================================
 # 처음 실행할 때 준비
 # ==================================================
 
 def prepare_data_dir(data_dir: Path) -> list[str]:
-    """데이터 폴더와 파일 3개를 준비한다. 새로 만든 것을 안내 메시지 목록으로 돌려준다."""
+    """데이터 폴더와 저장 파일을 준비한다. 새로 만든 것을 안내 메시지 목록으로 돌려준다."""
     messages: list[str] = []
     try:
         if not data_dir.exists():
             data_dir.mkdir(parents=True)
             messages.append(f"데이터 폴더를 만들었습니다: {data_dir}")
-        for name in (TRANSACTIONS_FILE, CATEGORIES_FILE, BUDGETS_FILE):
+        for name in DATA_FILES:
             path = data_dir / name
             if not path.exists():
                 path.touch()
@@ -265,13 +299,13 @@ def prepare_data_dir(data_dir: Path) -> list[str]:
 # ==================================================
 
 def create_backup(data_dir: Path) -> Path:
-    """저장 파일 3개를 시각이 들어간 zip 파일 하나로 묶고, 그 위치를 돌려준다."""
+    """저장 파일을 모두 시각이 들어간 zip 파일 하나로 묶고, 그 위치를 돌려준다."""
     timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     path = data_dir / BACKUP_DIR / f"backup-{timestamp}.zip"
     try:
         path.parent.mkdir(exist_ok=True)
         with zipfile.ZipFile(path, "x", zipfile.ZIP_DEFLATED) as archive:
-            for name in (TRANSACTIONS_FILE, CATEGORIES_FILE, BUDGETS_FILE):
+            for name in DATA_FILES:
                 archive.write(data_dir / name, arcname=name)
     except OSError as error:
         raise StorageError(

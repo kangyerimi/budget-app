@@ -19,10 +19,12 @@ from budget_app.services import (
     BudgetService,
     CategoryService,
     CsvService,
+    RecurringService,
     SearchFilter,
     TransactionService,
     parse_amount,
     parse_date,
+    parse_day,
     parse_memo,
     parse_month,
     parse_tags,
@@ -135,7 +137,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-to", dest="date_to", metavar="YYYY-MM-DD", help="끝 날짜")
 
     # backup: 백업 (보너스)
-    _new_parser(commands, "backup", "저장 파일 3개를 백업 파일 하나로 묶습니다.")
+    _new_parser(commands, "backup", "저장 파일을 모두 백업 파일 하나로 묶습니다.")
+
+    # recurring: 반복 내역 (보너스)
+    p = _new_parser(commands, "recurring", "매달 반복되는 거래를 등록하고 자동으로 만듭니다.")
+    rec_cmds = p.add_subparsers(dest="action", metavar="<action>", title="동작")
+    _new_parser(rec_cmds, "add", "반복 내역을 대화형으로 등록합니다.")
+    _new_parser(rec_cmds, "list", "등록된 반복 내역을 보여줍니다.")
+    c = _new_parser(rec_cmds, "remove", "반복 내역을 삭제합니다.")
+    c.add_argument("-id", dest="rule_id", required=True, help="삭제할 반복 내역 id (예: RC-001)")
+    c = _new_parser(rec_cmds, "apply", "반복 내역으로 한 달 거래를 만듭니다.")
+    c.add_argument("-month", required=True, metavar="YYYY-MM", help="거래를 만들 달")
 
     return parser
 
@@ -375,6 +387,51 @@ def cmd_backup(args: argparse.Namespace) -> int:
 
 
 # ==================================================
+# recurring
+# ==================================================
+
+@log_command
+@timed
+def cmd_recurring(args: argparse.Namespace) -> int:
+    service = RecurringService.from_data_dir(Path(args.data_dir))
+
+    if args.action == "add":
+        tx_type = ask_until_valid("타입 (income/expense): ", parse_type)
+        day = ask_until_valid("매달 며칠 (1~31): ", parse_day)
+        print("등록된 카테고리: " + ", ".join(service.transactions.category_names()))
+        category = ask_until_valid("카테고리: ", service.transactions.parse_category)
+        amount = ask_until_valid("금액 (원): ", parse_amount)
+        memo = ask_until_valid("메모 (없으면 엔터): ", parse_memo)
+        rule = service.add(tx_type, day, category, amount, memo)
+        print(f"[저장 완료] id={rule.id}")
+
+    elif args.action == "list":
+        rules = service.list_all()
+        if not rules:
+            print("[안내] 등록된 반복 내역이 없습니다. recurring add 로 등록하세요.")
+        for rule in rules:
+            parts = [rule.id, f"매달 {rule.day}일", rule.type, rule.category, f"{rule.amount:,}원"]
+            print(" | ".join(parts + ([rule.memo] if rule.memo else [])))
+
+    elif args.action == "remove":
+        print(f"[삭제 완료] id={service.remove(args.rule_id)}")
+
+    elif args.action == "apply":
+        month = parse_month(args.month)
+        result = service.apply(month)
+        for reason in result.skipped:
+            print(f"[건너뜀] {reason}")
+        print(f"[완료] {month} created={result.imported}, skipped={len(result.skipped)}")
+
+    else:
+        raise ValidationError(
+            "recurring 다음에 add / list / remove / apply 중 하나를 입력하세요.",
+            hint="python -m budget_app recurring -help",
+        )
+    return 0
+
+
+# ==================================================
 # category
 # ==================================================
 
@@ -420,6 +477,7 @@ COMMANDS: dict[str, Callable[[argparse.Namespace], int]] = {
     "import": cmd_import,
     "export": cmd_export,
     "backup": cmd_backup,
+    "recurring": cmd_recurring,
 }
 
 
