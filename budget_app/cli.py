@@ -13,6 +13,7 @@ from typing import Callable, NoReturn, Sequence, TypeVar
 
 from budget_app.decorators import handle_errors, log_command, timed
 from budget_app.errors import ValidationError
+from budget_app.models import Transaction
 from budget_app.services import (
     CategoryService,
     TransactionService,
@@ -197,6 +198,33 @@ def cmd_add(args: argparse.Namespace) -> int:
 
 
 # ==================================================
+# list
+# ==================================================
+
+def format_transaction(tx: Transaction) -> str:
+    """거래 한 건을 화면에 보여줄 한 줄로 만든다."""
+    parts = [tx.id, tx.date, tx.type, tx.category, f"{tx.amount:,}원"]
+    if tx.memo:
+        parts.append(tx.memo)
+    if tx.tags:
+        parts.append(" ".join(f"#{tag}" for tag in tx.tags))
+    return " | ".join(parts)
+
+
+@log_command
+@timed
+def cmd_list(args: argparse.Namespace) -> int:
+    service = TransactionService.from_data_dir(Path(args.data_dir))
+    transactions = service.latest(args.limit)
+    if not transactions:
+        print("[안내] 저장된 거래가 없습니다. add 로 거래를 추가하세요.")
+        return 0
+    for tx in transactions:
+        print(format_transaction(tx))
+    return 0
+
+
+# ==================================================
 # category
 # ==================================================
 
@@ -232,7 +260,7 @@ def cmd_category(args: argparse.Namespace) -> int:
 # 명령 이름 → 처리 함수 연결표
 COMMANDS: dict[str, Callable[[argparse.Namespace], int]] = {
     "add": cmd_add,
-    "list": cmd_not_ready,
+    "list": cmd_list,
     "search": cmd_not_ready,
     "summary": cmd_not_ready,
     "budget": cmd_not_ready,

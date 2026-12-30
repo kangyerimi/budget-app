@@ -4,6 +4,7 @@
 화면 출력(print)은 하지 않는다. 결과를 돌려주거나, 규칙에 어긋나면 오류를 던진다.
 """
 
+import heapq
 import re
 from collections import Counter
 from datetime import datetime
@@ -145,7 +146,7 @@ class CategoryService:
 
 
 class TransactionService:
-    """거래 추가 규칙."""
+    """거래 추가/조회 규칙."""
 
     def __init__(self, transactions: TransactionRepository, categories: CategoryService) -> None:
         self.transactions = transactions
@@ -186,3 +187,9 @@ class TransactionService:
         )
         self.transactions.add(tx)
         return tx
+
+    def latest(self, limit: int) -> list[Transaction]:
+        """최신 날짜부터 limit개를 돌려준다. 날짜가 같으면 나중에 넣은 거래가 먼저 나온다."""
+        if limit <= 0:
+            raise ValidationError("보여줄 개수는 1 이상이어야 합니다.", hint="예: list -limit 5")
+        return heapq.nlargest(limit, self.transactions.iter_all(), key=lambda tx: (tx.date, tx.id))
