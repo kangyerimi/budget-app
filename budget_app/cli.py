@@ -108,9 +108,9 @@ def build_parser() -> argparse.ArgumentParser:
     p = _new_parser(commands, "update", "거래를 수정합니다 (바꿀 항목만 옵션으로 지정).")
     p.add_argument("-id", dest="tx_id", required=True, help="수정할 거래 id (예: TX-000012)")
     p.add_argument("-date", metavar="YYYY-MM-DD", help="새 날짜")
-    p.add_argument("-type", dest="tx_type", choices=["income", "expense"], help="새 타입")
+    p.add_argument("-type", dest="tx_type", help="새 타입 (income 또는 expense)")
     p.add_argument("-category", help="새 카테고리")
-    p.add_argument("-amount", type=int, help="새 금액")
+    p.add_argument("-amount", help="새 금액 (양수)")
     p.add_argument("-memo", help="새 메모")
     p.add_argument("-tags", help="새 태그 (쉼표로 구분)")
 
@@ -225,6 +225,40 @@ def cmd_list(args: argparse.Namespace) -> int:
 
 
 # ==================================================
+# update / delete
+# ==================================================
+
+@log_command
+@timed
+def cmd_update(args: argparse.Namespace) -> int:
+    service = TransactionService.from_data_dir(Path(args.data_dir))
+
+    # 옵션으로 받은 항목만 검사해서 모은다. (안 쓴 옵션은 None 이라서 건너뛴다)
+    options = [
+        ("date", args.date, parse_date),
+        ("type", args.tx_type, parse_type),
+        ("category", args.category, service.parse_category),
+        ("amount", args.amount, parse_amount),
+        ("memo", args.memo, parse_memo),
+        ("tags", args.tags, parse_tags),
+    ]
+    changes = {name: convert(raw) for name, raw, convert in options if raw is not None}
+
+    tx = service.update(args.tx_id, changes)
+    print(f"[수정 완료] {format_transaction(tx)}")
+    return 0
+
+
+@log_command
+@timed
+def cmd_delete(args: argparse.Namespace) -> int:
+    service = TransactionService.from_data_dir(Path(args.data_dir))
+    tx = service.delete(args.tx_id)
+    print(f"[삭제 완료] {format_transaction(tx)}")
+    return 0
+
+
+# ==================================================
 # category
 # ==================================================
 
@@ -265,8 +299,8 @@ COMMANDS: dict[str, Callable[[argparse.Namespace], int]] = {
     "summary": cmd_not_ready,
     "budget": cmd_not_ready,
     "category": cmd_category,
-    "update": cmd_not_ready,
-    "delete": cmd_not_ready,
+    "update": cmd_update,
+    "delete": cmd_delete,
     "import": cmd_not_ready,
     "export": cmd_not_ready,
 }

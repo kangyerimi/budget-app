@@ -7,8 +7,10 @@
 import heapq
 import re
 from collections import Counter
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from budget_app.errors import NotFoundError, ValidationError
 from budget_app.models import TX_TYPES, Transaction
@@ -146,7 +148,7 @@ class CategoryService:
 
 
 class TransactionService:
-    """거래 추가/조회 규칙."""
+    """거래 추가/조회/수정/삭제 규칙."""
 
     def __init__(self, transactions: TransactionRepository, categories: CategoryService) -> None:
         self.transactions = transactions
@@ -193,3 +195,31 @@ class TransactionService:
         if limit <= 0:
             raise ValidationError("보여줄 개수는 1 이상이어야 합니다.", hint="예: list -limit 5")
         return heapq.nlargest(limit, self.transactions.iter_all(), key=lambda tx: (tx.date, tx.id))
+
+    def find(self, raw_id: str) -> Transaction:
+        """id로 거래를 찾는다. 없으면 오류를 낸다. (tx-000001 처럼 소문자로 써도 된다)"""
+        tx_id = raw_id.strip().upper()
+        tx = self.transactions.get(tx_id)
+        if tx is None:
+            raise NotFoundError(
+                f"'{tx_id}' 거래는 없는 데이터입니다.",
+                hint="list 로 거래 id를 확인하세요. 예: TX-000001",
+            )
+        return tx
+
+    def update(self, raw_id: str, changes: dict[str, Any]) -> Transaction:
+        """거래에서 changes에 있는 항목만 바꾸고, 바뀐 거래를 돌려준다."""
+        if not changes:
+            raise ValidationError(
+                "바꿀 항목이 없습니다.",
+                hint="예: update -id TX-000001 -memo 점심",
+            )
+        new_tx = replace(self.find(raw_id), **changes)
+        self.transactions.update(new_tx)
+        return new_tx
+
+    def delete(self, raw_id: str) -> Transaction:
+        """거래를 삭제하고, 삭제한 거래를 돌려준다."""
+        tx = self.find(raw_id)
+        self.transactions.delete(tx.id)
+        return tx

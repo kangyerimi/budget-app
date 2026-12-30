@@ -79,7 +79,7 @@ class TransactionRepository:
             yield Transaction.from_dict(data)
 
     def next_id(self) -> str:
-        """지금까지 나온 가장 큰 번호 + 1 로 새 id를 만든다. (지운 번호는 다시 쓰지 않음)"""
+        """저장된 거래 중 가장 큰 번호 + 1 로 새 id를 만든다."""
         last = 0
         for tx in self.iter_all():
             last = max(last, int(tx.id.removeprefix(ID_PREFIX)))
