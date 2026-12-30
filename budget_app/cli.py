@@ -17,6 +17,7 @@ from budget_app.models import MonthlySummary, Transaction
 from budget_app.services import (
     BudgetService,
     CategoryService,
+    CsvService,
     SearchFilter,
     TransactionService,
     parse_amount,
@@ -150,16 +151,6 @@ def setup_logging(data_dir: Path, verbose: bool) -> None:
         screen_handler.setFormatter(logging.Formatter("[로그] %(message)s"))
         logger.addHandler(screen_handler)
 
-
-# ==================================================
-# 명령 처리 함수 (5단계부터 하나씩 진짜 기능으로 바꾼다)
-# ==================================================
-
-@log_command
-@timed
-def cmd_not_ready(args: argparse.Namespace) -> int:
-    print(f"[준비 중] '{args.command}' 기능은 다음 단계에서 만들어요.")
-    return 0
 
 # ==================================================
 # 대화형 입력 도우미
@@ -351,6 +342,35 @@ def cmd_summary(args: argparse.Namespace) -> int:
 
 
 # ==================================================
+# import / export
+# ==================================================
+
+@log_command
+@timed
+def cmd_import(args: argparse.Namespace) -> int:
+    service = CsvService.from_data_dir(Path(args.data_dir))
+    result = service.import_from(Path(args.src))
+    for reason in result.skipped:
+        print(f"[건너뜀] {reason}")
+    print(f"[완료] imported={result.imported}, skipped={len(result.skipped)}")
+    return 0
+
+
+@log_command
+@timed
+def cmd_export(args: argparse.Namespace) -> int:
+    service = CsvService.from_data_dir(Path(args.data_dir))
+    condition = SearchFilter(
+        month=convert_option(args.month, parse_month),
+        date_from=convert_option(args.date_from, parse_date),
+        date_to=convert_option(args.date_to, parse_date),
+    )
+    count = service.export(Path(args.out), condition)
+    print(f"[완료] {args.out} ({count} records)")
+    return 0
+
+
+# ==================================================
 # category
 # ==================================================
 
@@ -393,8 +413,8 @@ COMMANDS: dict[str, Callable[[argparse.Namespace], int]] = {
     "category": cmd_category,
     "update": cmd_update,
     "delete": cmd_delete,
-    "import": cmd_not_ready,
-    "export": cmd_not_ready,
+    "import": cmd_import,
+    "export": cmd_export,
 }
 
 

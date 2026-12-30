@@ -1,0 +1,8 @@
+date,type,category,amount,memo,tags
+2024-03-01,income,salary,3000000,월급,
+2024-03-02,expense,food,12000,점심,"meal,friend"
+2024-03-05,expense,transport,1500,버스,
+2024-03-10,expense,rent,150000,월세,
+2024-03-15,expense,etc,8000,노트,study
+2024-03-40,expense,food,5000,없는 날짜,
+2024-03-20,expense,snack,3000,없는 카테고리,

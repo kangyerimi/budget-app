@@ -7,14 +7,21 @@
 import heapq
 import re
 from collections import Counter
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterator
 
 from budget_app.errors import NotFoundError, ValidationError
 from budget_app.models import TX_TYPES, Budget, MonthlySummary, Transaction
-from budget_app.storage import BudgetStore, CategoryStore, TransactionRepository
+from budget_app.storage import (
+    ID_PREFIX,
+    BudgetStore,
+    CategoryStore,
+    TransactionRepository,
+    read_csv,
+    write_csv,
+)
 
 CATEGORY_NAME_PATTERN = r"[\w-]{1,20}"   # 글자/숫자/_/- 로 1~20자 (한글 가능, 띄어쓰기·쉼표 불가)
 
@@ -94,6 +101,7 @@ class SearchFilter:
     tx_type: str | None = None
     keyword: str | None = None
     tag: str | None = None
+    month: str | None = None
 
     def __post_init__(self) -> None:
         """시작 날짜가 끝 날짜보다 늦으면 오류를 낸다."""
@@ -108,6 +116,8 @@ class SearchFilter:
         if self.date_from is not None and tx.date < self.date_from:
             return False
         if self.date_to is not None and tx.date > self.date_to:
+            return False
+        if self.month is not None and tx.month != self.month:
             return False
         if self.category is not None and tx.category != self.category:
             return False
@@ -336,3 +346,64 @@ class BudgetService:
             top_categories=by_category.most_common(top),
             budget=budget.amount if budget else None,
         )
+
+
+@dataclass
+class ImportResult:
+    """가져오기 결과: 등록한 건수와, 건너뛴 줄의 이유 목록."""
+
+    imported: int = 0
+    skipped: list[str] = field(default_factory=list)
+
+
+class CsvService:
+    """CSV 가져오기/내보내기 규칙."""
+
+    def __init__(self, transactions: TransactionService) -> None:
+        self.transactions = transactions
+
+    @classmethod
+    def from_data_dir(cls, data_dir: Path) -> "CsvService":
+        """데이터 폴더 경로만 주면 필요한 서비스를 연결해서 만들어 준다."""
+        return cls(TransactionService.from_data_dir(data_dir))
+
+    def export(self, path: Path, condition: SearchFilter) -> int:
+        """조건에 맞는 거래를 CSV로 저장하고, 건수를 돌려준다."""
+        if condition.month is None and condition.date_from is None and condition.date_to is None:
+            raise ValidationError(
+                "내보낼 달이나 기간을 정해야 합니다.",
+                hint="예: export -out export.csv -month 2024-01",
+            )
+        if path.suffix.lower() != ".csv":
+            raise ValidationError(
+                f"'{path.name}'은(는) CSV 파일 이름이 아닙니다.",
+                hint="파일 이름을 .csv 로 끝내세요. 예: export.csv",
+            )
+        return write_csv(path, self.transactions.iter_matching(condition))
+
+    def import_from(self, path: Path) -> ImportResult:
+        """CSV의 거래를 등록한다. 규칙에 어긋난 줄은 건너뛰고 이유를 남긴다."""
+        result = ImportResult()
+        self.transactions.transactions.add_many(self._valid_rows(path, result))
+        return result
+
+    def _valid_rows(self, path: Path, result: ImportResult) -> Iterator[Transaction]:
+        """CSV를 한 줄씩 검사해서, 올바른 줄만 거래로 만들어 내어준다 (제너레이터)."""
+        next_number = int(self.transactions.transactions.next_id().removeprefix(ID_PREFIX))
+        for line_no, row in read_csv(path):
+            try:
+                tx = Transaction(
+                    id=f"{ID_PREFIX}{next_number:06d}",
+                    type=parse_type(row["type"]),
+                    date=parse_date(row["date"]),
+                    amount=parse_amount(row["amount"]),
+                    category=self.transactions.parse_category(row["category"]),
+                    memo=parse_memo(row["memo"]),
+                    tags=parse_tags(row["tags"]),
+                )
+            except ValidationError as error:
+                result.skipped.append(f"{line_no}번째 줄: {error.message}")
+                continue
+            yield tx
+            next_number += 1
+            result.imported += 1

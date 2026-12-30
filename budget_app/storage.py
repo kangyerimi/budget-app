@@ -5,6 +5,7 @@
 - 고치거나 지울 때는 임시 파일에 다 쓴 뒤 한 번에 바꿔치기한다 (원자적 교체).
 """
 
+import csv
 import json
 import os
 import tempfile
@@ -12,7 +13,7 @@ from itertools import chain
 from pathlib import Path
 from typing import Any, Iterable, Iterator
 
-from budget_app.errors import StorageError
+from budget_app.errors import StorageError, ValidationError
 from budget_app.models import Budget, Category, Transaction
 
 TRANSACTIONS_FILE = "transactions.jsonl"
@@ -20,6 +21,8 @@ CATEGORIES_FILE = "categories.jsonl"
 BUDGETS_FILE = "budgets.jsonl"
 DEFAULT_CATEGORIES: tuple[str, ...] = ("food", "transport", "rent", "salary", "etc")
 ID_PREFIX = "TX-"
+CSV_COLUMNS: tuple[str, ...] = ("date", "type", "category", "amount", "memo", "tags")
+CSV_REQUIRED: tuple[str, ...] = ("date", "type", "category", "amount")
 
 
 # ==================================================
@@ -64,6 +67,58 @@ def rewrite_jsonl(path: Path, records: Iterable[dict[str, Any]]) -> None:
 
 
 # ==================================================
+# CSV 도구 (import / export 에서 쓴다)
+# ==================================================
+
+def read_csv(path: Path) -> Iterator[tuple[int, dict[str, str]]]:
+    """CSV를 한 줄씩 읽어 (줄 번호, 내용)을 하나씩 내어준다 (제너레이터)."""
+    try:
+        with path.open("r", encoding="utf-8-sig", newline="") as file:
+            reader = csv.DictReader(file)
+            missing = [name for name in CSV_REQUIRED if name not in (reader.fieldnames or [])]
+            if missing:
+                raise ValidationError(
+                    f"{path.name} 첫 줄에 필요한 제목이 없습니다: {', '.join(missing)}",
+                    hint="첫 줄을 이렇게 쓰세요: " + ",".join(CSV_COLUMNS),
+                )
+            for row in reader:
+                yield reader.line_num, {name: row.get(name) or "" for name in CSV_COLUMNS}
+    except UnicodeDecodeError:
+        raise ValidationError(
+            f"{path.name} 파일의 글자를 읽을 수 없습니다.",
+            hint="파일을 UTF-8 형식의 CSV로 다시 저장하세요.",
+        ) from None
+    except csv.Error:
+        raise ValidationError(
+            f"{path.name} 파일은 올바른 CSV가 아닙니다.",
+            hint="쉼표로 나눈 CSV 파일인지 확인하세요.",
+        ) from None
+    except OSError as error:
+        raise StorageError(
+            f"{path} 파일을 열 수 없습니다. ({error.strerror})",
+            hint="파일 이름과 위치가 맞는지 확인하세요.",
+        ) from None
+
+
+def write_csv(path: Path, transactions: Iterable[Transaction]) -> int:
+    """거래를 한 건씩 CSV로 쓰고, 쓴 건수를 돌려준다."""
+    count = 0
+    try:
+        with path.open("w", encoding="utf-8", newline="") as file:
+            writer = csv.writer(file)
+            writer.writerow(CSV_COLUMNS)
+            for tx in transactions:
+                writer.writerow([tx.date, tx.type, tx.category, tx.amount, tx.memo, ",".join(tx.tags)])
+                count += 1
+    except OSError as error:
+        raise StorageError(
+            f"{path} 파일을 저장할 수 없습니다. ({error.strerror})",
+            hint="폴더가 있는지, 파일이 다른 프로그램에서 열려 있지 않은지 확인하세요.",
+        ) from None
+    return count
+
+
+# ==================================================
 # 📗 거래 공책
 # ==================================================
 
@@ -88,6 +143,10 @@ class TransactionRepository:
     def add(self, tx: Transaction) -> None:
         """새 거래를 맨 끝에 한 줄 덧붙인다."""
         append_jsonl(self.path, tx.to_dict())
+
+    def add_many(self, transactions: Iterable[Transaction]) -> None:
+        """여러 거래를 한꺼번에 추가한다. 중간에 문제가 생기면 하나도 저장하지 않는다."""
+        rewrite_jsonl(self.path, (tx.to_dict() for tx in chain(self.iter_all(), transactions)))
 
     def get(self, tx_id: str) -> Transaction | None:
         """id로 거래 하나를 찾는다. 없으면 None."""
