@@ -13,7 +13,8 @@ from typing import Callable, NoReturn, Sequence, TypeVar
 
 from budget_app.decorators import handle_errors, log_command, timed
 from budget_app.errors import ValidationError
-from budget_app.models import MonthlySummary, Transaction
+from budget_app.formatter import format_table, format_transaction
+from budget_app.models import MonthlySummary
 from budget_app.services import (
     BudgetService,
     CategoryService,
@@ -27,7 +28,7 @@ from budget_app.services import (
     parse_tags,
     parse_type,
 )
-from budget_app.storage import prepare_data_dir
+from budget_app.storage import create_backup, prepare_data_dir
 
 T = TypeVar("T")
 
@@ -133,6 +134,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-from", dest="date_from", metavar="YYYY-MM-DD", help="시작 날짜")
     p.add_argument("-to", dest="date_to", metavar="YYYY-MM-DD", help="끝 날짜")
 
+    # backup: 백업 (보너스)
+    _new_parser(commands, "backup", "저장 파일 3개를 백업 파일 하나로 묶습니다.")
+
     return parser
 
 
@@ -195,16 +199,6 @@ def cmd_add(args: argparse.Namespace) -> int:
 # list
 # ==================================================
 
-def format_transaction(tx: Transaction) -> str:
-    """거래 한 건을 화면에 보여줄 한 줄로 만든다."""
-    parts = [tx.id, tx.date, tx.type, tx.category, f"{tx.amount:,}원"]
-    if tx.memo:
-        parts.append(tx.memo)
-    if tx.tags:
-        parts.append(" ".join(f"#{tag}" for tag in tx.tags))
-    return " | ".join(parts)
-
-
 @log_command
 @timed
 def cmd_list(args: argparse.Namespace) -> int:
@@ -213,8 +207,7 @@ def cmd_list(args: argparse.Namespace) -> int:
     if not transactions:
         print("[안내] 저장된 거래가 없습니다. add 로 거래를 추가하세요.")
         return 0
-    for tx in transactions:
-        print(format_transaction(tx))
+    print(format_table(transactions))
     return 0
 
 
@@ -243,8 +236,7 @@ def cmd_search(args: argparse.Namespace) -> int:
     if not transactions:
         print("[안내] 조건에 맞는 거래가 없습니다.")
         return 0
-    for tx in transactions:
-        print(format_transaction(tx))
+    print(format_table(transactions))
     print(f"[검색 완료] {len(transactions)}건")
     return 0
 
@@ -371,6 +363,18 @@ def cmd_export(args: argparse.Namespace) -> int:
 
 
 # ==================================================
+# backup
+# ==================================================
+
+@log_command
+@timed
+def cmd_backup(args: argparse.Namespace) -> int:
+    path = create_backup(Path(args.data_dir))
+    print(f"[백업 완료] {path}")
+    return 0
+
+
+# ==================================================
 # category
 # ==================================================
 
@@ -415,6 +419,7 @@ COMMANDS: dict[str, Callable[[argparse.Namespace], int]] = {
     "delete": cmd_delete,
     "import": cmd_import,
     "export": cmd_export,
+    "backup": cmd_backup,
 }
 
 

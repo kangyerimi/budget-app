@@ -9,6 +9,8 @@ import csv
 import json
 import os
 import tempfile
+import zipfile
+from datetime import datetime
 from itertools import chain
 from pathlib import Path
 from typing import Any, Iterable, Iterator
@@ -19,6 +21,7 @@ from budget_app.models import Budget, Category, Transaction
 TRANSACTIONS_FILE = "transactions.jsonl"
 CATEGORIES_FILE = "categories.jsonl"
 BUDGETS_FILE = "budgets.jsonl"
+BACKUP_DIR = "backups"
 DEFAULT_CATEGORIES: tuple[str, ...] = ("food", "transport", "rent", "salary", "etc")
 ID_PREFIX = "TX-"
 CSV_COLUMNS: tuple[str, ...] = ("date", "type", "category", "amount", "memo", "tags")
@@ -255,3 +258,24 @@ def prepare_data_dir(data_dir: Path) -> list[str]:
     if CategoryStore(data_dir).ensure_defaults():
         messages.append("기본 카테고리를 만들었습니다: " + ", ".join(DEFAULT_CATEGORIES))
     return messages
+
+
+# ==================================================
+# 백업
+# ==================================================
+
+def create_backup(data_dir: Path) -> Path:
+    """저장 파일 3개를 시각이 들어간 zip 파일 하나로 묶고, 그 위치를 돌려준다."""
+    timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    path = data_dir / BACKUP_DIR / f"backup-{timestamp}.zip"
+    try:
+        path.parent.mkdir(exist_ok=True)
+        with zipfile.ZipFile(path, "x", zipfile.ZIP_DEFLATED) as archive:
+            for name in (TRANSACTIONS_FILE, CATEGORIES_FILE, BUDGETS_FILE):
+                archive.write(data_dir / name, arcname=name)
+    except OSError as error:
+        raise StorageError(
+            f"백업 파일을 만들 수 없습니다: {path} ({error.strerror})",
+            hint="잠시 뒤 다시 하거나, 폴더에 쓰기 권한이 있는지 확인하세요.",
+        ) from None
+    return path
