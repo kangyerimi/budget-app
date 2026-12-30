@@ -7,10 +7,10 @@
 import heapq
 import re
 from collections import Counter
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from budget_app.errors import NotFoundError, ValidationError
 from budget_app.models import TX_TYPES, Transaction
@@ -70,6 +70,42 @@ def parse_tags(raw: str) -> list[str]:
     """'meal, friend' 를 ['meal', 'friend'] 로 나눈다. 빈 태그와 중복은 뺀다."""
     tags = [tag.strip().lower() for tag in raw.split(",")]
     return list(dict.fromkeys(tag for tag in tags if tag))
+
+
+@dataclass
+class SearchFilter:
+    """검색 조건 모음. None 인 조건은 검사하지 않는다."""
+
+    date_from: str | None = None
+    date_to: str | None = None
+    category: str | None = None
+    tx_type: str | None = None
+    keyword: str | None = None
+    tag: str | None = None
+
+    def __post_init__(self) -> None:
+        """시작 날짜가 끝 날짜보다 늦으면 오류를 낸다."""
+        if self.date_from and self.date_to and self.date_from > self.date_to:
+            raise ValidationError(
+                f"시작 날짜({self.date_from})가 끝 날짜({self.date_to})보다 늦습니다.",
+                hint="-from 에는 앞 날짜, -to 에는 뒤 날짜를 입력하세요.",
+            )
+
+    def matches(self, tx: Transaction) -> bool:
+        """거래가 모든 조건에 맞으면 True."""
+        if self.date_from is not None and tx.date < self.date_from:
+            return False
+        if self.date_to is not None and tx.date > self.date_to:
+            return False
+        if self.category is not None and tx.category != self.category:
+            return False
+        if self.tx_type is not None and tx.type != self.tx_type:
+            return False
+        if self.keyword is not None and self.keyword.lower() not in tx.memo.lower():
+            return False
+        if self.tag is not None and self.tag not in tx.tags:
+            return False
+        return True
 
 
 class CategoryService:
@@ -148,7 +184,7 @@ class CategoryService:
 
 
 class TransactionService:
-    """거래 추가/조회/수정/삭제 규칙."""
+    """거래 추가/조회/검색/수정/삭제 규칙."""
 
     def __init__(self, transactions: TransactionRepository, categories: CategoryService) -> None:
         self.transactions = transactions
@@ -195,6 +231,16 @@ class TransactionService:
         if limit <= 0:
             raise ValidationError("보여줄 개수는 1 이상이어야 합니다.", hint="예: list -limit 5")
         return heapq.nlargest(limit, self.transactions.iter_all(), key=lambda tx: (tx.date, tx.id))
+
+    def iter_matching(self, condition: SearchFilter) -> Iterator[Transaction]:
+        """조건에 맞는 거래만 하나씩 내어준다 (제너레이터)."""
+        for tx in self.transactions.iter_all():
+            if condition.matches(tx):
+                yield tx
+
+    def search(self, condition: SearchFilter) -> list[Transaction]:
+        """조건에 맞는 거래를 최신순으로 돌려준다."""
+        return sorted(self.iter_matching(condition), key=lambda tx: (tx.date, tx.id), reverse=True)
 
     def find(self, raw_id: str) -> Transaction:
         """id로 거래를 찾는다. 없으면 오류를 낸다. (tx-000001 처럼 소문자로 써도 된다)"""

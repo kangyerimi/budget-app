@@ -16,6 +16,7 @@ from budget_app.errors import ValidationError
 from budget_app.models import Transaction
 from budget_app.services import (
     CategoryService,
+    SearchFilter,
     TransactionService,
     parse_amount,
     parse_date,
@@ -77,7 +78,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-from", dest="date_from", metavar="YYYY-MM-DD", help="시작 날짜")
     p.add_argument("-to", dest="date_to", metavar="YYYY-MM-DD", help="끝 날짜")
     p.add_argument("-category", help="카테고리")
-    p.add_argument("-type", dest="tx_type", choices=["income", "expense"], help="income 또는 expense")
+    p.add_argument("-type", dest="tx_type", help="income 또는 expense")
     p.add_argument("-q", dest="keyword", help="메모에 들어간 단어")
     p.add_argument("-tag", help="태그")
 
@@ -225,6 +226,37 @@ def cmd_list(args: argparse.Namespace) -> int:
 
 
 # ==================================================
+# search
+# ==================================================
+
+def convert_option(raw: str | None, convert: Callable[[str], T]) -> T | None:
+    """옵션을 썼으면 검사해서 돌려주고, 안 썼으면 None 을 돌려준다."""
+    return None if raw is None else convert(raw)
+
+
+@log_command
+@timed
+def cmd_search(args: argparse.Namespace) -> int:
+    service = TransactionService.from_data_dir(Path(args.data_dir))
+    condition = SearchFilter(
+        date_from=convert_option(args.date_from, parse_date),
+        date_to=convert_option(args.date_to, parse_date),
+        category=convert_option(args.category, service.parse_category),
+        tx_type=convert_option(args.tx_type, parse_type),
+        keyword=convert_option(args.keyword, str.strip),
+        tag=convert_option(args.tag, lambda raw: raw.strip().lower()),
+    )
+    transactions = service.search(condition)
+    if not transactions:
+        print("[안내] 조건에 맞는 거래가 없습니다.")
+        return 0
+    for tx in transactions:
+        print(format_transaction(tx))
+    print(f"[검색 완료] {len(transactions)}건")
+    return 0
+
+
+# ==================================================
 # update / delete
 # ==================================================
 
@@ -295,7 +327,7 @@ def cmd_category(args: argparse.Namespace) -> int:
 COMMANDS: dict[str, Callable[[argparse.Namespace], int]] = {
     "add": cmd_add,
     "list": cmd_list,
-    "search": cmd_not_ready,
+    "search": cmd_search,
     "summary": cmd_not_ready,
     "budget": cmd_not_ready,
     "category": cmd_category,
