@@ -7,12 +7,21 @@
 import argparse
 import logging
 import sys
+from datetime import date
 from pathlib import Path
 from typing import Callable, NoReturn, Sequence, TypeVar
 
 from budget_app.decorators import handle_errors, log_command, timed
 from budget_app.errors import ValidationError
-from budget_app.services import CategoryService
+from budget_app.services import (
+    CategoryService,
+    TransactionService,
+    parse_amount,
+    parse_date,
+    parse_memo,
+    parse_tags,
+    parse_type,
+)
 from budget_app.storage import prepare_data_dir
 
 T = TypeVar("T")
@@ -165,6 +174,29 @@ def ask_until_valid(prompt: str, convert: Callable[[str], T]) -> T:
 
 
 # ==================================================
+# add
+# ==================================================
+
+@log_command
+@timed
+def cmd_add(args: argparse.Namespace) -> int:
+    service = TransactionService.from_data_dir(Path(args.data_dir))
+    today = date.today().isoformat()
+
+    tx_date = ask_until_valid(f"날짜 (YYYY-MM-DD, 엔터 = {today}): ", lambda raw: parse_date(raw.strip() or today))
+    tx_type = ask_until_valid("타입 (income/expense): ", parse_type)
+    print("등록된 카테고리: " + ", ".join(service.category_names()))
+    category = ask_until_valid("카테고리: ", service.parse_category)
+    amount = ask_until_valid("금액 (원): ", parse_amount)
+    memo = ask_until_valid("메모 (없으면 엔터): ", parse_memo)
+    tags = ask_until_valid("태그 (쉼표로 구분, 없으면 엔터): ", parse_tags)
+
+    tx = service.add(tx_date, tx_type, category, amount, memo, tags)
+    print(f"[저장 완료] id={tx.id}")
+    return 0
+
+
+# ==================================================
 # category
 # ==================================================
 
@@ -199,7 +231,7 @@ def cmd_category(args: argparse.Namespace) -> int:
 
 # 명령 이름 → 처리 함수 연결표
 COMMANDS: dict[str, Callable[[argparse.Namespace], int]] = {
-    "add": cmd_not_ready,
+    "add": cmd_add,
     "list": cmd_not_ready,
     "search": cmd_not_ready,
     "summary": cmd_not_ready,

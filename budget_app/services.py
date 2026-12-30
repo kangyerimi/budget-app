@@ -6,12 +6,67 @@
 
 import re
 from collections import Counter
+from datetime import datetime
 from pathlib import Path
 
 from budget_app.errors import NotFoundError, ValidationError
+from budget_app.models import TX_TYPES, Transaction
 from budget_app.storage import CategoryStore, TransactionRepository
 
 CATEGORY_NAME_PATTERN = r"[\w-]{1,20}"   # 글자/숫자/_/- 로 1~20자 (한글 가능, 띄어쓰기·쉼표 불가)
+
+
+# ==================================================
+# 입력 검사 함수 (add, update, import 에서 함께 쓴다)
+# ==================================================
+
+def parse_date(raw: str) -> str:
+    """날짜를 검사하고 'YYYY-MM-DD' 모양으로 돌려준다."""
+    text = raw.strip()
+    try:
+        return datetime.strptime(text, "%Y-%m-%d").date().isoformat()
+    except ValueError:
+        raise ValidationError(
+            f"'{text}'은(는) 올바른 날짜가 아닙니다.",
+            hint="YYYY-MM-DD 형식으로, 실제로 있는 날짜를 입력하세요. 예: 2024-01-25",
+        ) from None
+
+
+def parse_type(raw: str) -> str:
+    """거래 타입이 income 또는 expense 인지 검사한다."""
+    tx_type = raw.strip().lower()
+    if tx_type not in TX_TYPES:
+        raise ValidationError(
+            f"'{tx_type}'은(는) 거래 타입으로 쓸 수 없습니다.",
+            hint="income(수입) 또는 expense(지출) 중 하나를 입력하세요.",
+        )
+    return tx_type
+
+
+def parse_amount(raw: str) -> int:
+    """금액을 숫자로 바꾸고, 1 이상인지 검사한다. (3,000,000 처럼 쉼표가 있어도 된다)"""
+    text = raw.strip().replace(",", "")
+    try:
+        amount = int(text)
+    except ValueError:
+        raise ValidationError(
+            f"'{raw.strip()}'은(는) 금액으로 쓸 수 없습니다.",
+            hint="숫자만 입력하세요. 예: 15000",
+        ) from None
+    if amount <= 0:
+        raise ValidationError("금액은 1원 이상이어야 합니다.", hint="빼기 기호 없이 입력하세요. 예: 15000")
+    return amount
+
+
+def parse_memo(raw: str) -> str:
+    """메모의 앞뒤 공백을 지운다. (비어 있어도 된다)"""
+    return raw.strip()
+
+
+def parse_tags(raw: str) -> list[str]:
+    """'meal, friend' 를 ['meal', 'friend'] 로 나눈다. 빈 태그와 중복은 뺀다."""
+    tags = [tag.strip().lower() for tag in raw.split(",")]
+    return list(dict.fromkeys(tag for tag in tags if tag))
 
 
 class CategoryService:
@@ -87,3 +142,47 @@ class CategoryService:
             )
         self.categories.remove(name)
         return name
+
+
+class TransactionService:
+    """거래 추가 규칙."""
+
+    def __init__(self, transactions: TransactionRepository, categories: CategoryService) -> None:
+        self.transactions = transactions
+        self.categories = categories
+
+    @classmethod
+    def from_data_dir(cls, data_dir: Path) -> "TransactionService":
+        """데이터 폴더 경로만 주면 필요한 저장소를 연결해서 만들어 준다."""
+        return cls(TransactionRepository(data_dir), CategoryService.from_data_dir(data_dir))
+
+    def category_names(self) -> list[str]:
+        """등록된 카테고리 이름 목록."""
+        return self.categories.categories.names()
+
+    def parse_category(self, raw: str) -> str:
+        """등록된 카테고리인지 검사하고, 정리된 이름을 돌려준다."""
+        name = self.categories.normalize(raw)
+        names = self.category_names()
+        if name not in names:
+            raise ValidationError(
+                f"'{name}' 카테고리는 없습니다.",
+                hint="등록된 카테고리: " + ", ".join(names),
+            )
+        return name
+
+    def add(
+        self, date: str, tx_type: str, category: str, amount: int, memo: str, tags: list[str],
+    ) -> Transaction:
+        """새 id를 붙여 거래를 저장하고, 저장한 거래를 돌려준다."""
+        tx = Transaction(
+            id=self.transactions.next_id(),
+            type=tx_type,
+            date=date,
+            amount=amount,
+            category=category,
+            memo=memo,
+            tags=tags,
+        )
+        self.transactions.add(tx)
+        return tx
