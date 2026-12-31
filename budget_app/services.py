@@ -268,8 +268,13 @@ class TransactionService:
         return heapq.nlargest(limit, self.transactions.iter_all(), key=lambda tx: (tx.date, tx.id))
 
     def iter_matching(self, condition: SearchFilter) -> Iterator[Transaction]:
-        """조건에 맞는 거래만 하나씩 내어준다 (제너레이터)."""
-        for tx in self.transactions.iter_all():
+        """조건에 맞는 거래만 하나씩 내어준다 (제너레이터).
+
+        달(month)이 정해져 있으면 그 글자가 들어 있는 줄만 해석해서 빨리 찾는다.
+        """
+        source = (self.transactions.iter_containing(condition.month) if condition.month
+                  else self.transactions.iter_all())
+        for tx in source:
             if condition.matches(tx):
                 yield tx
 
@@ -342,8 +347,8 @@ class BudgetService:
         total_income = 0
         total_expense = 0
         by_category: Counter[str] = Counter()
-        for tx in self.transactions.iter_all():
-            if tx.month != month:
+        for tx in self.transactions.iter_containing(month):   # 그 달 글자가 있는 줄만 해석
+            if tx.month != month:                              # 메모에만 들어 있던 경우는 여기서 거른다
                 continue
             if tx.type == "income":
                 total_income += tx.amount

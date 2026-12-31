@@ -1,4 +1,4 @@
-"""용돈 기입장 자동 테스트.
+"""용돈 기입장 자동 테스트 (21개).
 
 실행: python -m unittest discover tests -v
 테스트마다 임시 폴더를 쓰기 때문에 실제 data 폴더의 기록은 바뀌지 않는다.
@@ -188,6 +188,37 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(code, 4)
         self.assertIn("1번째 줄", output)
         self.assertNotIn("Traceback", output)
+
+    def test_month_text_in_memo_is_not_counted(self) -> None:
+        """성능 개선: 메모에 달 글자가 있어도 다른 달 거래는 요약·내보내기에 섞이지 않는다"""
+        self.add("2024-02-10", "expense", "food", "1000", "2024-03 여행 계획", "")
+        self.add("2024-03-05", "expense", "food", "2000", "", "")
+        output = self.run_app("summary", "-month", "2024-03")[1]
+        self.assertIn("총 지출: 2,000원", output)
+        out_path = self.folder / "march.csv"
+        self.run_app("export", "-out", str(out_path), "-month", "2024-03")
+        self.assertEqual(len(out_path.read_text(encoding="utf-8").splitlines()), 2)   # 제목 줄 + 1건
+
+    def test_missing_id_keeps_file_untouched(self) -> None:
+        """성능 개선: 없는 id를 고치거나 지우면 파일을 바꾸지 않고 임시 파일도 남기지 않는다"""
+        self.add_samples()
+        path = self.data_dir / "transactions.jsonl"
+        before = path.read_bytes()
+        self.assertEqual(self.run_app("update", "-id", "TX-000099", "-memo", "a")[0], 3)
+        self.assertEqual(self.run_app("delete", "-id", "TX-000099")[0], 3)
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(list(self.data_dir.glob("*.tmp")), [])
+
+    def test_quote_in_memo_does_not_confuse_id(self) -> None:
+        """성능 개선: 메모에 "id" 같은 글자가 있어도 id를 정확히 찾는다"""
+        self.add("2024-01-01", "expense", "food", "1000", 'a "id": "TX-000002" b', "")
+        self.add("2024-01-02", "expense", "food", "2000", "둘째", "")
+        self.assertEqual(self.run_app("update", "-id", "TX-000002", "-memo", "고침")[0], 0)
+        repo = TransactionRepository(self.data_dir)
+        self.assertEqual(repo.get("TX-000001").memo, 'a "id": "TX-000002" b')
+        self.assertEqual(repo.get("TX-000002").memo, "고침")
+        self.assertEqual(repo.next_id(), "TX-000003")
+
 
     def test_rewrite_failure_keeps_original(self) -> None:
         """저장 도중 문제가 생겨도 원래 파일은 그대로다"""

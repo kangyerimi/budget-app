@@ -8,12 +8,13 @@
 import csv
 import json
 import os
+import re
 import tempfile
 import zipfile
 from datetime import datetime
 from itertools import chain
 from pathlib import Path
-from typing import Any, Iterable, Iterator
+from typing import Any, Callable, Iterable, Iterator
 
 from budget_app.errors import StorageError, ValidationError
 from budget_app.models import Budget, Category, RecurringRule, Transaction
@@ -30,27 +31,56 @@ RULE_PREFIX = "RC-"
 CSV_COLUMNS: tuple[str, ...] = ("date", "type", "category", "amount", "memo", "tags")
 CSV_REQUIRED: tuple[str, ...] = ("date", "type", "category", "amount")
 
+# JSON 한 줄에서 "id" 값만 찾는 규칙. 줄 전체를 해석(json.loads)하지 않아도 id를 알 수 있다.
+# 메모 안에 "id" 라는 글자가 있어도 JSON 에서는 \" 로 바뀌어 저장되므로 헷갈리지 않는다.
+ID_PATTERN = re.compile(r'"id"\s*:\s*"([^"\\]+)"')
+
 
 # ==================================================
 # JSONL 공통 도구 (모든 공책이 이 도구로 읽고 쓴다)
 # ==================================================
 
-def read_jsonl(path: Path) -> Iterator[dict[str, Any]]:
-    """JSONL 파일을 한 줄씩 읽어 dict를 하나씩 내어준다 (제너레이터)."""
+def iter_lines(path: Path) -> Iterator[tuple[int, str]]:
+    """파일을 한 줄씩 읽어 (줄 번호, 내용)을 내어준다. 빈 줄은 건너뛴다 (제너레이터)."""
     if not path.exists():
         return
     with path.open("r", encoding="utf-8") as file:
         for line_no, line in enumerate(file, start=1):
             line = line.strip()
-            if not line:                      # 빈 줄은 건너뛴다
-                continue
-            try:
-                yield json.loads(line)        # 📖 한 줄 건네주고, 다음 요청까지 기다린다
-            except json.JSONDecodeError:
-                raise StorageError(
-                    f"{path.name} {line_no}번째 줄을 읽을 수 없습니다.",
-                    hint="파일을 직접 고쳤다면 그 줄의 JSON 형식을 확인하세요.",
-                ) from None
+            if line:
+                yield line_no, line
+
+
+def broken_line_error(path: Path, line_no: int) -> StorageError:
+    return StorageError(
+        f"{path.name} {line_no}번째 줄을 읽을 수 없습니다.",
+        hint="파일을 직접 고쳤다면 그 줄의 JSON 형식을 확인하세요.",
+    )
+
+
+def parse_line(path: Path, line_no: int, line: str) -> dict[str, Any]:
+    """JSON 한 줄을 dict 로 바꾼다. 형식이 틀리면 몇 번째 줄인지 알려준다."""
+    try:
+        return json.loads(line)
+    except json.JSONDecodeError:
+        raise broken_line_error(path, line_no) from None
+
+
+def read_jsonl(path: Path) -> Iterator[dict[str, Any]]:
+    """JSONL 파일을 한 줄씩 읽어 dict를 하나씩 내어준다 (제너레이터)."""
+    for line_no, line in iter_lines(path):
+        yield parse_line(path, line_no, line)    # 📖 한 줄 건네주고, 다음 요청까지 기다린다
+
+
+def line_id(path: Path, line_no: int, line: str) -> str:
+    """JSON 한 줄에서 id 값만 빠르게 꺼낸다. (규칙에 안 맞으면 줄 전체를 해석해서 찾는다)"""
+    match = ID_PATTERN.search(line)
+    if match:
+        return match.group(1)
+    data = parse_line(path, line_no, line)
+    if "id" not in data:
+        raise broken_line_error(path, line_no)
+    return str(data["id"])
 
 
 def append_jsonl(path: Path, record: dict[str, Any]) -> None:
@@ -59,17 +89,33 @@ def append_jsonl(path: Path, record: dict[str, Any]) -> None:
         file.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 
-def rewrite_jsonl(path: Path, records: Iterable[dict[str, Any]]) -> None:
-    """임시 파일에 전부 쓴 뒤, 원래 파일과 한 번에 바꿔치기한다 (원자적 교체)."""
+def rewrite_lines(path: Path, lines: Iterable[str], keep: Callable[[], bool] = lambda: True) -> bool:
+    """임시 파일에 전부 쓴 뒤, 원래 파일과 한 번에 바꿔치기한다 (원자적 교체).
+
+    다 쓴 뒤 keep() 이 False 면 바꾸지 않고 임시 파일만 지운다. 바꿨으면 True.
+    """
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=path.stem + "-", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as tmp:
-            for record in records:
-                tmp.write(json.dumps(record, ensure_ascii=False) + "\n")
+            for line in lines:
+                tmp.write(line + "\n")
+        if not keep():
+            Path(tmp_name).unlink(missing_ok=True)
+            return False
         os.replace(tmp_name, path)            # 🔄 이 순간 한 번에 교체된다
+        return True
     except BaseException:
         Path(tmp_name).unlink(missing_ok=True)   # 실패하면 임시 파일만 지우고, 원본은 그대로
         raise
+
+
+def to_line(record: dict[str, Any]) -> str:
+    return json.dumps(record, ensure_ascii=False)
+
+
+def rewrite_jsonl(path: Path, records: Iterable[dict[str, Any]]) -> None:
+    """dict 목록으로 파일 전체를 원자적으로 바꾼다. (카테고리 · 예산 · 반복 내역처럼 작은 파일용)"""
+    rewrite_lines(path, (to_line(record) for record in records))
 
 
 # ==================================================
@@ -139,11 +185,25 @@ class TransactionRepository:
         for data in read_jsonl(self.path):
             yield Transaction.from_dict(data)
 
+    def iter_containing(self, text: str) -> Iterator[Transaction]:
+        """줄에 text 글자가 들어 있는 거래만 해석해서 내어준다 (제너레이터).
+
+        예: text 가 "2024-03" 이면, 그 글자가 없는 줄은 3월 거래일 수 없으므로
+        json 해석 없이 건너뛴다. 글자가 있어도 메모에 들어 있을 수 있으니,
+        정확한 조건 검사는 부르는 쪽에서 한 번 더 한다.
+        """
+        for line_no, line in iter_lines(self.path):
+            if text in line:
+                yield Transaction.from_dict(parse_line(self.path, line_no, line))
+
     def next_id(self) -> str:
-        """저장된 거래 중 가장 큰 번호 + 1 로 새 id를 만든다."""
+        """저장된 거래 중 가장 큰 번호 + 1 로 새 id를 만든다.
+
+        줄마다 JSON 전체를 해석하지 않고 id 부분만 꺼내서 빠르게 센다.
+        """
         last = 0
-        for tx in self.iter_all():
-            last = max(last, int(tx.id.removeprefix(ID_PREFIX)))
+        for line_no, line in iter_lines(self.path):
+            last = max(last, int(line_id(self.path, line_no, line).removeprefix(ID_PREFIX)))
         return f"{ID_PREFIX}{last + 1:06d}"
 
     def add(self, tx: Transaction) -> None:
@@ -151,32 +211,46 @@ class TransactionRepository:
         append_jsonl(self.path, tx.to_dict())
 
     def add_many(self, transactions: Iterable[Transaction]) -> None:
-        """여러 거래를 한꺼번에 추가한다. 중간에 문제가 생기면 하나도 저장하지 않는다."""
-        rewrite_jsonl(self.path, (tx.to_dict() for tx in chain(self.iter_all(), transactions)))
+        """여러 거래를 한꺼번에 추가한다. 중간에 문제가 생기면 하나도 저장하지 않는다.
+
+        기존 줄은 해석하지 않고 그대로 복사한 뒤, 새 줄을 붙여 한 번에 교체한다.
+        """
+        existing = (line for _, line in iter_lines(self.path))
+        rewrite_lines(self.path, chain(existing, (to_line(tx.to_dict()) for tx in transactions)))
 
     def get(self, tx_id: str) -> Transaction | None:
-        """id로 거래 하나를 찾는다. 없으면 None."""
-        for tx in self.iter_all():
-            if tx.id == tx_id:
-                return tx                     # 찾는 순간 멈춘다 (뒤는 안 읽음)
+        """id로 거래 하나를 찾는다. 없으면 None. (id가 맞는 줄만 해석한다)"""
+        for line_no, line in iter_lines(self.path):
+            if line_id(self.path, line_no, line) == tx_id:
+                return Transaction.from_dict(parse_line(self.path, line_no, line))  # 찾는 순간 멈춘다
         return None
+
+    def _rewrite_one(self, tx_id: str, replacement: str | None) -> bool:
+        """id가 같은 줄 하나를 replacement 로 바꾸거나(None 이면 지우고), 나머지 줄은 그대로 복사한다.
+
+        파일을 한 번만 훑는다. 그 id가 없으면 파일을 바꾸지 않고 False.
+        """
+        found = False
+
+        def lines() -> Iterator[str]:
+            nonlocal found
+            for line_no, line in iter_lines(self.path):
+                if not found and line_id(self.path, line_no, line) == tx_id:
+                    found = True
+                    if replacement is not None:
+                        yield replacement
+                    continue
+                yield line                          # 바뀌지 않는 줄은 해석 없이 그대로
+
+        return rewrite_lines(self.path, lines(), keep=lambda: found)
 
     def update(self, new_tx: Transaction) -> bool:
         """같은 id의 거래를 새 내용으로 바꾼다. 성공하면 True, 없는 id면 False."""
-        if self.get(new_tx.id) is None:
-            return False
-        rewrite_jsonl(
-            self.path,
-            (new_tx.to_dict() if tx.id == new_tx.id else tx.to_dict() for tx in self.iter_all()),
-        )
-        return True
+        return self._rewrite_one(new_tx.id, to_line(new_tx.to_dict()))
 
     def delete(self, tx_id: str) -> bool:
         """id에 해당하는 거래를 지운다. 성공하면 True, 없는 id면 False."""
-        if self.get(tx_id) is None:
-            return False
-        rewrite_jsonl(self.path, (tx.to_dict() for tx in self.iter_all() if tx.id != tx_id))
-        return True
+        return self._rewrite_one(tx_id, None)
 
     def uses_category(self, name: str) -> bool:
         """이 카테고리를 쓰는 거래가 하나라도 있는지 (하나 찾으면 바로 멈춘다)."""
