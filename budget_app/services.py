@@ -1,6 +1,6 @@
-"""서비스 계층 (주방): 검증, 검색, 요약, 예산 같은 규칙을 처리한다.
+"""서비스 계층: 검증, 검색, 요약, 예산 같은 규칙을 처리한다.
 
-홀(cli.py)에서 요청을 받아 규칙을 확인하고, 창고(storage.py)에 읽기/쓰기를 맡긴다.
+cli.py 에서 요청을 받아 규칙을 확인하고, storage.py 에 읽기/쓰기를 맡긴다.
 화면 출력(print)은 하지 않는다. 결과를 돌려주거나, 규칙에 어긋나면 오류를 던진다.
 """
 
@@ -146,19 +146,22 @@ class SearchFilter:
 class CategoryService:
     """카테고리 추가/조회/삭제 규칙."""
 
-    def __init__(self, categories: CategoryStore, transactions: TransactionRepository) -> None:
+    def __init__(
+        self, categories: CategoryStore, transactions: TransactionRepository, rules: RecurringStore,
+    ) -> None:
         self.categories = categories
         self.transactions = transactions
+        self.rules = rules
 
     @classmethod
     def from_data_dir(cls, data_dir: Path) -> "CategoryService":
-        """데이터 폴더 경로만 주면 필요한 창고를 연결해서 만들어 준다."""
-        return cls(CategoryStore(data_dir), TransactionRepository(data_dir))
+        """데이터 폴더 경로만 주면 필요한 저장소를 연결해서 만들어 준다."""
+        return cls(CategoryStore(data_dir), TransactionRepository(data_dir), RecurringStore(data_dir))
 
     # ---------- 조회 ----------
 
     def list_with_usage(self) -> list[tuple[str, int]]:
-        """[(카테고리, 사용 건수), ...] 거래 공책은 한 번만 훑는다 (스트리밍)."""
+        """[(카테고리, 사용 건수), ...] 거래 파일은 한 번만 훑는다 (스트리밍)."""
         usage = Counter(tx.category for tx in self.transactions.iter_all())
         return [(name, usage[name]) for name in self.categories.names()]
 
@@ -208,6 +211,12 @@ class CategoryService:
             raise ValidationError(
                 f"'{name}' 카테고리를 사용하는 거래가 {used}건 있어서 삭제할 수 없습니다.",
                 hint="update -id <id> -category <다른 카테고리> 로 바꾼 뒤 다시 삭제하세요.",
+            )
+        rule_ids = [rule.id for rule in self.rules.iter_all() if rule.category == name]
+        if rule_ids:
+            raise ValidationError(
+                f"'{name}' 카테고리를 사용하는 반복 내역이 있어서 삭제할 수 없습니다: {', '.join(rule_ids)}",
+                hint=f"recurring remove -id {rule_ids[0]} 로 반복 내역을 먼저 삭제하세요.",
             )
         if len(names) == 1:
             raise ValidationError(
@@ -270,9 +279,9 @@ class TransactionService:
     def iter_matching(self, condition: SearchFilter) -> Iterator[Transaction]:
         """조건에 맞는 거래만 하나씩 내어준다 (제너레이터).
 
-        달(month)이 정해져 있으면 그 글자가 들어 있는 줄만 해석해서 빨리 찾는다.
+        달(month)이 정해져 있으면 다른 달의 줄은 해석하지 않고 빨리 넘어간다.
         """
-        source = (self.transactions.iter_containing(condition.month) if condition.month
+        source = (self.transactions.iter_month(condition.month) if condition.month
                   else self.transactions.iter_all())
         for tx in source:
             if condition.matches(tx):
@@ -347,9 +356,7 @@ class BudgetService:
         total_income = 0
         total_expense = 0
         by_category: Counter[str] = Counter()
-        for tx in self.transactions.iter_containing(month):   # 그 달 글자가 있는 줄만 해석
-            if tx.month != month:                              # 메모에만 들어 있던 경우는 여기서 거른다
-                continue
+        for tx in self.transactions.iter_month(month):
             if tx.type == "income":
                 total_income += tx.amount
             else:

@@ -1,4 +1,4 @@
-"""용돈 기입장 자동 테스트 (21개).
+"""용돈 기입장 자동 테스트.
 
 실행: python -m unittest discover tests -v
 테스트마다 임시 폴더를 쓰기 때문에 실제 data 폴더의 기록은 바뀌지 않는다.
@@ -219,6 +219,47 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(repo.get("TX-000002").memo, "고침")
         self.assertEqual(repo.next_id(), "TX-000003")
 
+    def test_damaged_line_is_never_ignored(self) -> None:
+        """망가진 줄: 요약에서 조용히 빼지 않고 몇 번째 줄인지 알린다"""
+        self.add_samples()
+        path = self.data_dir / "transactions.jsonl"
+        good = path.read_text(encoding="utf-8")
+        for damaged in ('{"id": "TX-000004", "type": "expense", "date": "2024-0', '{"id": "TX-000004"}', "[1, 2]"):
+            path.write_text(good + damaged + "\n", encoding="utf-8")
+            for command in (("list",), ("summary", "-month", "2024-01")):
+                code, output = self.run_app(*command)
+                self.assertEqual(code, 4, output)
+                self.assertIn("4번째 줄", output)
+
+    def test_wrong_encoding(self) -> None:
+        """글자 형식: UTF-8 이 아니면 원인을 알리고, 메모장의 BOM 은 읽을 수 있다"""
+        self.add_samples()
+        path = self.data_dir / "transactions.jsonl"
+        text = path.read_text(encoding="utf-8")
+        path.write_bytes(text.encode("cp949"))
+        code, output = self.run_app("list")
+        self.assertEqual(code, 4)
+        self.assertIn("UTF-8", output)
+        path.write_bytes(text.encode("utf-8-sig"))
+        self.assertEqual(self.run_app("list")[0], 0)
+
+    def test_export_failure_keeps_old_csv(self) -> None:
+        """export: 도중에 실패하면 원래 있던 CSV 를 그대로 둔다"""
+        self.add_samples()
+        with (self.data_dir / "transactions.jsonl").open("a", encoding="utf-8") as file:
+            file.write("{망가진 줄\n")
+        path = self.folder / "export.csv"
+        path.write_text("원래 내용\n", encoding="utf-8")
+        self.assertEqual(self.run_app("export", "-out", str(path), "-month", "2024-01")[0], 4)
+        self.assertEqual(path.read_text(encoding="utf-8"), "원래 내용\n")
+        self.assertEqual(list(self.folder.glob("*.tmp")), [])
+
+    def test_category_used_by_recurring(self) -> None:
+        """category: 반복 내역이 쓰는 카테고리도 지울 수 없다"""
+        self.run_app("recurring", "add", inputs=("expense", "31", "rent", "150000", "월세"))
+        code, output = self.run_app("category", "remove", "-name", "rent")
+        self.assertEqual(code, 2)
+        self.assertIn("RC-001", output)
 
     def test_rewrite_failure_keeps_original(self) -> None:
         """저장 도중 문제가 생겨도 원래 파일은 그대로다"""

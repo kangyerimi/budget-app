@@ -1,8 +1,8 @@
-"""저장소 계층 (창고): JSONL 파일을 읽고 쓴다.
+"""저장소 계층: JSONL 파일을 읽고 쓴다.
 
 - 파일은 4개로 나눠 저장한다: transactions / categories / budgets / recurring (.jsonl)
 - 읽을 때는 파일 전체를 한 번에 올리지 않고, 제너레이터로 한 줄씩 내어준다.
-- 고치거나 지울 때는 임시 파일에 다 쓴 뒤 한 번에 바꿔치기한다 (원자적 교체).
+- 고치거나 지울 때는 임시 파일에 다 쓴 뒤 한 번에 바꾼다 (원자적 교체).
 """
 
 import csv
@@ -14,7 +14,7 @@ import zipfile
 from datetime import datetime
 from itertools import chain
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator
+from typing import Any, Callable, Iterable, Iterator, TypeVar
 
 from budget_app.errors import StorageError, ValidationError
 from budget_app.models import Budget, Category, RecurringRule, Transaction
@@ -35,41 +35,71 @@ CSV_REQUIRED: tuple[str, ...] = ("date", "type", "category", "amount")
 # 메모 안에 "id" 라는 글자가 있어도 JSON 에서는 \" 로 바뀌어 저장되므로 헷갈리지 않는다.
 ID_PATTERN = re.compile(r'"id"\s*:\s*"([^"\\]+)"')
 
+# JSON 한 줄에서 "date" 값의 'YYYY-MM' 부분만 찾는 규칙.
+MONTH_PATTERN = re.compile(r'"date"\s*:\s*"(\d{4}-\d{2})-\d{2}"')
+
+T = TypeVar("T")
+
 
 # ==================================================
-# JSONL 공통 도구 (모든 공책이 이 도구로 읽고 쓴다)
+# JSONL 공통 도구 (모든 저장 파일을 이 함수들로 읽고 쓴다)
 # ==================================================
 
 def iter_lines(path: Path) -> Iterator[tuple[int, str]]:
     """파일을 한 줄씩 읽어 (줄 번호, 내용)을 내어준다. 빈 줄은 건너뛴다 (제너레이터)."""
     if not path.exists():
         return
-    with path.open("r", encoding="utf-8") as file:
-        for line_no, line in enumerate(file, start=1):
-            line = line.strip()
-            if line:
-                yield line_no, line
+    try:
+        with path.open("r", encoding="utf-8-sig") as file:      # 메모장이 맨 앞에 붙이는 표시(BOM)도 허용
+            for line_no, line in enumerate(file, start=1):
+                line = line.strip()
+                if line:
+                    yield line_no, line
+    except UnicodeDecodeError:
+        raise StorageError(
+            f"{path.name} 파일의 글자를 읽을 수 없습니다.",
+            hint="파일을 직접 고쳤다면 UTF-8 형식으로 다시 저장하세요.",
+        ) from None
 
 
 def broken_line_error(path: Path, line_no: int) -> StorageError:
+    """몇 번째 줄이 망가졌는지 알려주는 오류를 만든다."""
     return StorageError(
         f"{path.name} {line_no}번째 줄을 읽을 수 없습니다.",
-        hint="파일을 직접 고쳤다면 그 줄의 JSON 형식을 확인하세요.",
+        hint="파일을 직접 고쳤다면 그 줄의 JSON 형식과 빠진 항목을 확인하세요.",
     )
 
 
 def parse_line(path: Path, line_no: int, line: str) -> dict[str, Any]:
     """JSON 한 줄을 dict 로 바꾼다. 형식이 틀리면 몇 번째 줄인지 알려준다."""
     try:
-        return json.loads(line)
+        data = json.loads(line)
     except json.JSONDecodeError:
         raise broken_line_error(path, line_no) from None
+    if not isinstance(data, dict):
+        raise broken_line_error(path, line_no)
+    return data
+
+
+def parse_record(path: Path, line_no: int, line: str, build: Callable[[dict[str, Any]], T]) -> T:
+    """JSON 한 줄을 build 로 데이터 객체로 만든다. 항목이 빠졌거나 값이 이상하면 줄 번호를 알려준다."""
+    data = parse_line(path, line_no, line)
+    try:
+        return build(data)
+    except (KeyError, TypeError, ValueError):
+        raise broken_line_error(path, line_no) from None
+
+
+def read_records(path: Path, build: Callable[[dict[str, Any]], T]) -> Iterator[T]:
+    """JSONL 파일을 한 줄씩 읽어 데이터 객체를 하나씩 내어준다 (제너레이터)."""
+    for line_no, line in iter_lines(path):
+        yield parse_record(path, line_no, line, build)
 
 
 def read_jsonl(path: Path) -> Iterator[dict[str, Any]]:
     """JSONL 파일을 한 줄씩 읽어 dict를 하나씩 내어준다 (제너레이터)."""
     for line_no, line in iter_lines(path):
-        yield parse_line(path, line_no, line)    # 📖 한 줄 건네주고, 다음 요청까지 기다린다
+        yield parse_line(path, line_no, line)    # 한 줄 건네주고, 다음 요청까지 기다린다
 
 
 def line_id(path: Path, line_no: int, line: str) -> str:
@@ -86,11 +116,11 @@ def line_id(path: Path, line_no: int, line: str) -> str:
 def append_jsonl(path: Path, record: dict[str, Any]) -> None:
     """파일 맨 끝에 한 줄을 덧붙인다."""
     with path.open("a", encoding="utf-8") as file:
-        file.write(json.dumps(record, ensure_ascii=False) + "\n")
+        file.write(to_line(record) + "\n")
 
 
 def rewrite_lines(path: Path, lines: Iterable[str], keep: Callable[[], bool] = lambda: True) -> bool:
-    """임시 파일에 전부 쓴 뒤, 원래 파일과 한 번에 바꿔치기한다 (원자적 교체).
+    """임시 파일에 전부 쓴 뒤, 원래 파일과 한 번에 바꾼다 (원자적 교체).
 
     다 쓴 뒤 keep() 이 False 면 바꾸지 않고 임시 파일만 지운다. 바꿨으면 True.
     """
@@ -102,7 +132,7 @@ def rewrite_lines(path: Path, lines: Iterable[str], keep: Callable[[], bool] = l
         if not keep():
             Path(tmp_name).unlink(missing_ok=True)
             return False
-        os.replace(tmp_name, path)            # 🔄 이 순간 한 번에 교체된다
+        os.replace(tmp_name, path)            # 이 순간 한 번에 교체된다
         return True
     except BaseException:
         Path(tmp_name).unlink(missing_ok=True)   # 실패하면 임시 파일만 지우고, 원본은 그대로
@@ -110,6 +140,7 @@ def rewrite_lines(path: Path, lines: Iterable[str], keep: Callable[[], bool] = l
 
 
 def to_line(record: dict[str, Any]) -> str:
+    """dict 를 JSON 한 줄로 바꾼다."""
     return json.dumps(record, ensure_ascii=False)
 
 
@@ -153,48 +184,58 @@ def read_csv(path: Path) -> Iterator[tuple[int, dict[str, str]]]:
 
 
 def write_csv(path: Path, transactions: Iterable[Transaction]) -> int:
-    """거래를 한 건씩 CSV로 쓰고, 쓴 건수를 돌려준다."""
+    """거래를 한 건씩 CSV로 쓰고, 쓴 건수를 돌려준다.
+
+    임시 파일에 다 쓴 뒤 한 번에 바꾼다. 중간에 실패하면 원래 있던 CSV는 그대로 남는다.
+    """
     count = 0
+    tmp_path = path.with_name(path.name + ".tmp")
     try:
-        with path.open("w", encoding="utf-8", newline="") as file:
+        with tmp_path.open("w", encoding="utf-8", newline="") as file:
             writer = csv.writer(file)
             writer.writerow(CSV_COLUMNS)
             for tx in transactions:
                 writer.writerow([tx.date, tx.type, tx.category, tx.amount, tx.memo, ",".join(tx.tags)])
                 count += 1
+        os.replace(tmp_path, path)
     except OSError as error:
         raise StorageError(
             f"{path} 파일을 저장할 수 없습니다. ({error.strerror})",
             hint="폴더가 있는지, 파일이 다른 프로그램에서 열려 있지 않은지 확인하세요.",
         ) from None
+    finally:
+        if tmp_path.is_file():               # 성공하면 이미 옮겨져서 없다. 남아 있으면 실패한 것
+            tmp_path.unlink()
     return count
 
 
 # ==================================================
-# 📗 거래 공책
+# 거래 파일
 # ==================================================
 
 class TransactionRepository:
-    """거래 공책(transactions.jsonl)을 관리한다."""
+    """거래 파일(transactions.jsonl)을 관리한다."""
 
     def __init__(self, data_dir: Path) -> None:
         self.path = data_dir / TRANSACTIONS_FILE
 
     def iter_all(self) -> Iterator[Transaction]:
         """저장된 순서대로 거래를 하나씩 내어준다 (제너레이터)."""
-        for data in read_jsonl(self.path):
-            yield Transaction.from_dict(data)
+        yield from read_records(self.path, Transaction.from_dict)
 
-    def iter_containing(self, text: str) -> Iterator[Transaction]:
-        """줄에 text 글자가 들어 있는 거래만 해석해서 내어준다 (제너레이터).
+    def iter_month(self, month: str) -> Iterator[Transaction]:
+        """한 달('YYYY-MM')의 거래만 내어준다 (제너레이터).
 
-        예: text 가 "2024-03" 이면, 그 글자가 없는 줄은 3월 거래일 수 없으므로
-        json 해석 없이 건너뛴다. 글자가 있어도 메모에 들어 있을 수 있으니,
-        정확한 조건 검사는 부르는 쪽에서 한 번 더 한다.
+        날짜 부분만 먼저 확인해서, 다른 달인 것이 확실한 줄은 JSON 해석 없이 건너뛴다.
+        날짜를 찾을 수 없는 줄은 건너뛰지 않고 해석해서, 망가진 줄이면 오류로 알린다.
         """
         for line_no, line in iter_lines(self.path):
-            if text in line:
-                yield Transaction.from_dict(parse_line(self.path, line_no, line))
+            match = MONTH_PATTERN.search(line)
+            if match and match.group(1) != month:
+                continue
+            tx = parse_record(self.path, line_no, line, Transaction.from_dict)
+            if tx.month == month:
+                yield tx
 
     def next_id(self) -> str:
         """저장된 거래 중 가장 큰 번호 + 1 로 새 id를 만든다.
@@ -203,7 +244,10 @@ class TransactionRepository:
         """
         last = 0
         for line_no, line in iter_lines(self.path):
-            last = max(last, int(line_id(self.path, line_no, line).removeprefix(ID_PREFIX)))
+            number = line_id(self.path, line_no, line).removeprefix(ID_PREFIX)
+            if not number.isdecimal():
+                raise broken_line_error(self.path, line_no)
+            last = max(last, int(number))
         return f"{ID_PREFIX}{last + 1:06d}"
 
     def add(self, tx: Transaction) -> None:
@@ -222,7 +266,7 @@ class TransactionRepository:
         """id로 거래 하나를 찾는다. 없으면 None. (id가 맞는 줄만 해석한다)"""
         for line_no, line in iter_lines(self.path):
             if line_id(self.path, line_no, line) == tx_id:
-                return Transaction.from_dict(parse_line(self.path, line_no, line))  # 찾는 순간 멈춘다
+                return parse_record(self.path, line_no, line, Transaction.from_dict)  # 찾는 순간 멈춘다
         return None
 
     def _rewrite_one(self, tx_id: str, replacement: str | None) -> bool:
@@ -252,24 +296,20 @@ class TransactionRepository:
         """id에 해당하는 거래를 지운다. 성공하면 True, 없는 id면 False."""
         return self._rewrite_one(tx_id, None)
 
-    def uses_category(self, name: str) -> bool:
-        """이 카테고리를 쓰는 거래가 하나라도 있는지 (하나 찾으면 바로 멈춘다)."""
-        return any(tx.category == name for tx in self.iter_all())
-
 
 # ==================================================
-# 📘 카테고리 공책
+# 카테고리 파일
 # ==================================================
 
 class CategoryStore:
-    """카테고리 공책(categories.jsonl)을 관리한다."""
+    """카테고리 파일(categories.jsonl)을 관리한다."""
 
     def __init__(self, data_dir: Path) -> None:
         self.path = data_dir / CATEGORIES_FILE
 
     def names(self) -> list[str]:
         """카테고리 이름 목록 (개수가 적어서 목록으로 돌려준다)."""
-        return [Category.from_dict(data).name for data in read_jsonl(self.path)]
+        return [category.name for category in read_records(self.path, Category.from_dict)]
 
     def exists(self, name: str) -> bool:
         return any(data.get("name") == name for data in read_jsonl(self.path))
@@ -289,19 +329,19 @@ class CategoryStore:
 
 
 # ==================================================
-# 📙 예산 공책
+# 예산 파일
 # ==================================================
 
 class BudgetStore:
-    """예산 공책(budgets.jsonl)을 관리한다."""
+    """예산 파일(budgets.jsonl)을 관리한다."""
 
     def __init__(self, data_dir: Path) -> None:
         self.path = data_dir / BUDGETS_FILE
 
     def get(self, month: str) -> Budget | None:
-        for data in read_jsonl(self.path):
-            if data.get("month") == month:
-                return Budget.from_dict(data)
+        for budget in read_records(self.path, Budget.from_dict):
+            if budget.month == month:
+                return budget
         return None
 
     def set(self, budget: Budget) -> None:
@@ -322,8 +362,7 @@ class RecurringStore:
 
     def iter_all(self) -> Iterator[RecurringRule]:
         """저장된 순서대로 규칙을 하나씩 내어준다 (제너레이터)."""
-        for data in read_jsonl(self.path):
-            yield RecurringRule.from_dict(data)
+        yield from read_records(self.path, RecurringRule.from_dict)
 
     def next_id(self) -> str:
         """저장된 규칙 중 가장 큰 번호 + 1 로 새 id를 만든다."""

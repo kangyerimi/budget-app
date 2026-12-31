@@ -1,4 +1,4 @@
-"""모델 계층 (레시피 카드): 거래, 예산, 카테고리 데이터의 모양을 정의한다.
+"""모델 계층: 거래, 예산, 카테고리 데이터의 모양을 정의한다.
 
 여기에는 '데이터가 어떻게 생겼는지'만 둔다.
 검증 규칙은 services.py, 파일 읽기/쓰기는 storage.py가 맡는다.
@@ -30,12 +30,12 @@ class Transaction:
         return self.date[:7]
 
     def to_dict(self) -> dict[str, Any]:
-        """카드 → 딕셔너리 (파일에 한 줄로 저장할 때 사용)"""
+        """거래 → 딕셔너리 (파일에 한 줄로 저장할 때 사용)"""
         return asdict(self)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "Transaction":
-        """딕셔너리 → 카드 (파일에서 한 줄 읽어 올 때 사용)"""
+        """딕셔너리 → 거래 (파일에서 한 줄 읽어 올 때 사용)"""
         return cls(
             id=str(data["id"]),
             type=data["type"],

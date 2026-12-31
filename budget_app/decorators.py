@@ -1,4 +1,4 @@
-"""공통 관심사 (포장지): 예외 처리, 실행 로그, 시간 측정 데코레이터.
+"""공통 기능: 예외 처리, 실행 로그, 시간 측정 데코레이터.
 
 명령 함수 위에 @이름 으로 씌우면, 함수 내용을 고치지 않고도
 공통 기능이 앞뒤로 붙는다.
@@ -19,7 +19,7 @@ logger = logging.getLogger("budget_app")
 
 
 def handle_errors(func: Callable[..., int]) -> Callable[..., int]:
-    """🛡 예외 처리 포장지: 오류를 '[오류] 원인 / [힌트] 해결 방법'으로 바꾸고 종료 코드를 돌려준다."""
+    """예외 처리: 오류를 '[오류] 원인 / [힌트] 해결 방법'으로 바꾸고 종료 코드를 돌려준다."""
 
     @functools.wraps(func)
     def wrapper(*args: Any, **kwargs: Any) -> int:
@@ -42,7 +42,7 @@ def handle_errors(func: Callable[..., int]) -> Callable[..., int]:
 
 
 def log_command(func: Callable[..., int]) -> Callable[..., int]:
-    """📝 실행 로그 포장지: 명령의 시작과 끝(종료 코드)을 로그로 남긴다."""
+    """실행 로그: 명령의 시작과 끝(종료 코드)을 로그로 남긴다."""
 
     @functools.wraps(func)
     def wrapper(args: Namespace, *rest: Any, **kwargs: Any) -> int:
@@ -52,7 +52,7 @@ def log_command(func: Callable[..., int]) -> Callable[..., int]:
             code = func(args, *rest, **kwargs)
         except BudgetAppError as error:
             logger.warning("실패: %s (%s)", name, error.message)
-            raise                                     # 오류는 바깥 포장지(handle_errors)로 넘긴다
+            raise                                     # 오류는 바깥 데코레이터(handle_errors)로 넘긴다
         logger.info("종료: %s (종료 코드 %d)", name, code)
         return code
 
@@ -60,7 +60,7 @@ def log_command(func: Callable[..., int]) -> Callable[..., int]:
 
 
 def timed(func: Callable[..., R]) -> Callable[..., R]:
-    """⏱ 시간 측정 포장지: 함수가 실행되는 데 걸린 시간을 로그로 남긴다."""
+    """시간 측정: 함수가 실행되는 데 걸린 시간을 로그로 남긴다."""
 
     @functools.wraps(func)
     def wrapper(*args: Any, **kwargs: Any) -> R:

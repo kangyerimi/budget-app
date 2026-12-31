@@ -29,7 +29,7 @@ REPEAT = 3
 
 
 def make_data(data_dir: Path, count: int) -> None:
-    """가짜 거래 count 건을 JSONL 로 바로 쓴다 (2021~2024년, 날짜순)."""
+    """가짜 거래 count 건을 JSONL 로 바로 쓴다 (2021~2024년)."""
     prepare_data_dir(data_dir)
     rng = random.Random(42)
     with (data_dir / TRANSACTIONS_FILE).open("w", encoding="utf-8") as file:

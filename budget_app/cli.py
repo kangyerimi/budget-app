@@ -1,7 +1,7 @@
-"""CLI 계층 (식당의 홀)
+"""CLI 계층: 명령어 입력과 결과 출력.
 
 사용자가 입력한 명령어를 해석하고 결과를 화면에 보여준다.
-실제 계산과 규칙은 services.py(주방)에 맡긴다.
+실제 계산과 규칙은 services.py 에 맡긴다.
 """
 
 import argparse
@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Callable, NoReturn, Sequence, TypeVar
 
 from budget_app.decorators import handle_errors, log_command, timed
-from budget_app.errors import ValidationError
+from budget_app.errors import StorageError, ValidationError
 from budget_app.formatter import format_table, format_transaction
 from budget_app.models import MonthlySummary
 from budget_app.services import (
@@ -41,7 +41,7 @@ LOG_FILE = "app.log"
 
 
 class KoreanArgumentParser(argparse.ArgumentParser):
-    """명령어 입력 오류를 '[오류] / [힌트]' 형식으로 보여주는 메뉴판."""
+    """명령어 입력 오류를 '[오류] / [힌트]' 형식으로 보여주는 명령어 해석기."""
 
     def error(self, message: str) -> NoReturn:
         print(f"[오류] 명령어 입력이 올바르지 않습니다: {message}", file=sys.stderr)
@@ -57,7 +57,7 @@ def _new_parser(parent, name: str, help_text: str) -> argparse.ArgumentParser:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """모든 명령어와 옵션을 등록한 '메뉴판'을 만든다."""
+    """모든 명령어와 옵션을 등록한 명령어 해석기를 만든다."""
     parser = KoreanArgumentParser(
         prog="python -m budget_app",
         description="콘솔 용돈 기입장: 수입과 지출을 기록하고 월별로 정리합니다.",
@@ -158,7 +158,13 @@ def setup_logging(data_dir: Path, verbose: bool) -> None:
     logger.setLevel(logging.INFO)
     logger.handlers.clear()
 
-    file_handler = logging.FileHandler(data_dir / LOG_FILE, encoding="utf-8")
+    try:
+        file_handler = logging.FileHandler(data_dir / LOG_FILE, encoding="utf-8")
+    except OSError as error:
+        raise StorageError(
+            f"실행 기록 파일을 열 수 없습니다: {data_dir / LOG_FILE} ({error.strerror})",
+            hint="-data-dir 로 쓰기 권한이 있는 다른 폴더를 지정해 보세요.",
+        ) from None
     file_handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s"))
     logger.addHandler(file_handler)
 
@@ -491,7 +497,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.print_help()
         return 0
 
-    # 1) 창고 준비: 처음 실행이면 폴더/파일/기본 카테고리를 만들고 안내한다.
+    # 1) 저장 폴더 준비: 처음 실행이면 폴더/파일/기본 카테고리를 만들고 안내한다.
     data_dir = Path(args.data_dir)
     for message in prepare_data_dir(data_dir):
         print(f"[안내] {message}")
